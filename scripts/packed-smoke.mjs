@@ -1879,6 +1879,30 @@ const outputs = {
     findings: [],
   },
 }
+// Control Plane Design Protocol passes (CP ADR 0096) close without a user decision.
+const designOutputs = {
+  design: {
+    schemaVersion: 1,
+    outcome: 'design_ready',
+    summary: 'The packed fixture leaves no user choice open.',
+    decisions: [],
+    plannerChoices: [],
+    observations: [],
+  },
+  'design-completeness': {
+    schemaVersion: 1,
+    outcome: 'complete',
+    summary: 'The packed fixture design is complete.',
+    decisions: [],
+    findings: [],
+  },
+}
+function scriptedOutput(label) {
+  const [role, assignment] = (label ?? '').split(' · ')
+  if (typeof role !== 'string' || !Object.hasOwn(outputs, role)) return undefined
+  const design = typeof assignment === 'string' && Object.hasOwn(designOutputs, assignment)
+  return { role, structured: design ? designOutputs[assignment] : outputs[role] }
+}
 const notApplicable = { mode: 'not_applicable', reason: 'Not required by packed integration.' }
 const malformedDescriptor = {
   schemaVersion: 1,
@@ -1971,14 +1995,14 @@ function registerScriptedProvider(ctx, prefix) {
     capabilities: { outputSchema: true, depthLimit: true, toolFilter: true, persona: true },
     inheritsParentContext: false,
     async start(request) {
-      const role = request.label?.split(' · ')[0]
-      if (typeof role !== 'string' || !(role in outputs)) {
+      const scripted = scriptedOutput(request.label)
+      if (scripted === undefined) {
         throw new Error('Packed scripted Provider received an unknown Role')
       }
       return {
         id: prefix + '-' + (++sequence),
         localAgent: undefined,
-        result: Promise.resolve({ output: [], structured: outputs[role], stopReason: 'completed' }),
+        result: Promise.resolve({ output: [], structured: scripted.structured, stopReason: 'completed' }),
         dispose: () => Promise.resolve(),
       }
     },
@@ -1996,12 +2020,13 @@ function registerPausableDeveloperProvider(ctx, prefix) {
     capabilities: { outputSchema: true, depthLimit: true, toolFilter: true, persona: true },
     inheritsParentContext: false,
     async start(request) {
-      const role = request.label?.split(' · ')[0]
-      if (typeof role !== 'string' || !(role in outputs)) {
+      const scripted = scriptedOutput(request.label)
+      if (scripted === undefined) {
         throw new Error('Packed pausable Provider received an unknown Role')
       }
+      const { role } = scripted
       if (role === 'developer') notifyDeveloperStarted()
-      const complete = () => ({ output: [], structured: outputs[role], stopReason: 'completed' })
+      const complete = () => ({ output: [], structured: scripted.structured, stopReason: 'completed' })
       return {
         id: prefix + '-' + (++sequence),
         localAgent: undefined,

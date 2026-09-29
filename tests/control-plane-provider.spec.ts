@@ -87,6 +87,24 @@ function registerScriptedEngineeringProvider(
       findings: [],
     },
   } as const
+  // Control Plane Design Protocol passes (CP ADR 0096) close without a user decision.
+  const designOutputs = {
+    design: {
+      schemaVersion: 1,
+      outcome: 'design_ready',
+      summary: 'The fixture leaves no user choice open.',
+      decisions: [],
+      plannerChoices: [],
+      observations: [],
+    },
+    'design-completeness': {
+      schemaVersion: 1,
+      outcome: 'complete',
+      summary: 'The fixture design is complete.',
+      decisions: [],
+      findings: [],
+    },
+  } as const
   let sequence = 0
   let developerChangeApplied = false
   const provider: SubagentProvider = {
@@ -100,10 +118,13 @@ function registerScriptedEngineeringProvider(
     },
     inheritsParentContext: false,
     async start(request) {
-      const role = request.label?.split(' · ')[0]
+      const [role, assignment] = request.label?.split(' · ') ?? []
       if (role !== 'planner' && role !== 'developer' && role !== 'tester' && role !== 'reviewer') {
         throw new Error('Scripted Provider received an unknown Role')
       }
+      const structured = assignment === 'design' || assignment === 'design-completeness'
+        ? designOutputs[assignment]
+        : outputs[role]
       if (role === 'developer' && applyDeveloperChange !== undefined && !developerChangeApplied) {
         await applyDeveloperChange()
         developerChangeApplied = true
@@ -111,7 +132,7 @@ function registerScriptedEngineeringProvider(
       return {
         id: `security-control-plane-scripted-${++sequence}` as never,
         localAgent: undefined,
-        result: Promise.resolve({ output: [], structured: outputs[role], stopReason: 'completed' }),
+        result: Promise.resolve({ output: [], structured, stopReason: 'completed' }),
         dispose: () => Promise.resolve(),
       }
     },
