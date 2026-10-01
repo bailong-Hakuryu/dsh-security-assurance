@@ -79,6 +79,8 @@ async function workspaceChangeIdentity(root: string) {
 }
 
 describe('SecurityAssuranceService immutable Subject Freeze', () => {
+  // Composes a real Control Plane Mission; see the Harness 0.2.0-rc.2 note
+  // in control-plane-provider.spec.ts.
   it('freezes the exact Control Plane produced change and rejects same-status byte drift', async () => {
     const repository = await repositoryFixture()
     const trackedPath = join(repository, 'src', 'tracked.ts')
@@ -175,7 +177,7 @@ describe('SecurityAssuranceService immutable Subject Freeze', () => {
     } finally {
       await fiber.dispose()
     }
-  }, 15_000)
+  }, 45_000)
 
   it('retries a transient Windows directory lock while reaping abandoned Subject staging', async () => {
     if (process.platform !== 'win32') return

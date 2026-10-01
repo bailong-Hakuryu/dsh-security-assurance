@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { Context } from '@deepseek-ai/cordis'
-import { Inbox, type Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, Session, SessionId, type SessionHeader } from '@deepseek-ai/dsh-session'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
@@ -27,6 +27,14 @@ import {
 } from '../src/conformance.ts'
 import { installControlPlaneCancellationCrashCheckpoint } from '../src/internal/control-plane-cancellation-crash-checkpoint.ts'
 import { referenceHostInvocation } from './support/reference-host.ts'
+import { FixtureInbox } from './support/inbox-splices.ts'
+
+// Harness 0.2.0-rc.2 launches every subprocess through a private runner
+// process. A real dual-plugin Mission runs dozens of Git commands, so it takes
+// about three times as long as on 0.1.2-alpha.1, and longer still on Windows
+// under the parallel suite. The assertions are unchanged.
+const MISSION_SETTLE_MS = 45_000
+const COMPOSITION_TEST_MS = 90_000
 
 const run = promisify(execFile)
 const temporaryRoots: string[] = []
@@ -171,7 +179,7 @@ function decisionSessionAgent(repository: string) {
     isSeeded: false,
     cwd: repository,
   } as SessionHeader)
-  const inbox = new Inbox(session, { inserted() {}, discarded() {}, claimed() {} })
+  const inbox = new FixtureInbox(session)
   const agent = { id, session, inbox } as unknown as Agent
   let turn = 0
   return {
@@ -270,7 +278,7 @@ function registerCancellationFixtureAnalyzer(
 }
 
 async function waitForTerminalMission(ctx: Context, agent: Agent, missionId: string) {
-  const deadline = Date.now() + 15_000
+  const deadline = Date.now() + MISSION_SETTLE_MS
   let last = await ctx.engineeringControlPlane.status(agent, missionId, new AbortController().signal)
   while (!['APPROVED', 'REWORK_REQUIRED', 'BLOCKED', 'CANCELLED'].includes(last.status)) {
     if (Date.now() >= deadline) throw new Error(`Mission did not settle (last status: ${last.status})`)
@@ -286,7 +294,7 @@ async function waitForProviderInvocation(
   missionId: string,
   states: readonly string[],
 ) {
-  const deadline = Date.now() + 15_000
+  const deadline = Date.now() + MISSION_SETTLE_MS
   let last = await ctx.engineeringControlPlane.status(agent, missionId, new AbortController().signal)
   while (!states.includes(last.assuranceProviderInvocations?.[0]?.state ?? 'missing')) {
     if (Date.now() >= deadline) {
@@ -327,7 +335,7 @@ async function cancelMissionAtLatestRevision(
 }
 
 async function waitForApprovedMission(ctx: Context, agent: Agent, missionId: string) {
-  const deadline = Date.now() + 20_000
+  const deadline = Date.now() + MISSION_SETTLE_MS
   let last = await ctx.engineeringControlPlane.status(agent, missionId, new AbortController().signal)
   while (last.status !== 'APPROVED') {
     if (last.status === 'REWORK_REQUIRED' || last.status === 'CANCELLED') return last
@@ -480,7 +488,7 @@ describe('Security Assurance Control Plane Provider', () => {
       await subagentFiber.dispose()
       await subprocessFiber.dispose()
     }
-  }, 30_000)
+  }, COMPOSITION_TEST_MS)
 
   it.each([
     {
@@ -769,7 +777,7 @@ describe('Security Assurance Control Plane Provider', () => {
       await subagentFiber.dispose()
       await subprocessFiber.dispose()
     }
-  }, 30_000)
+  }, COMPOSITION_TEST_MS)
 
   it.each([
     { caseName: 'an unchanged workspace', mutateWhileWaiting: false },
@@ -1001,7 +1009,7 @@ describe('Security Assurance Control Plane Provider', () => {
       await subagentFiber.dispose()
       await subprocessFiber.dispose()
     }
-  }, 30_000)
+  }, COMPOSITION_TEST_MS)
 
   it('blocks when the configured Security Repository is not the Control Plane Mission Repository', async () => {
     const missionRepository = await nodeRepositoryFixture({
@@ -1248,7 +1256,7 @@ describe('Security Assurance Control Plane Provider', () => {
       await subagentFiber.dispose()
       await subprocessFiber.dispose()
     }
-  }, 90_000)
+  }, COMPOSITION_TEST_MS)
 
   it('reconciles one begun invocation across both plugin restarts only after explicit Mission resume', async () => {
     const repository = await nodeRepositoryFixture({
@@ -1398,7 +1406,7 @@ describe('Security Assurance Control Plane Provider', () => {
       await restartedSubagentFiber.dispose()
       await restartedSubprocessFiber.dispose()
     }
-  }, 60_000)
+  }, COMPOSITION_TEST_MS)
 
   it('propagates explicit Mission cancellation to the active Security Assessment', async () => {
     const repository = await nodeRepositoryFixture({
@@ -1545,7 +1553,7 @@ describe('Security Assurance Control Plane Provider', () => {
       await subagentFiber.dispose()
       await subprocessFiber.dispose()
     }
-  }, 40_000)
+  }, COMPOSITION_TEST_MS)
 
   it('reconciles the same canceled Security Assessment after interruption before Provider termination', async () => {
     const repository = await nodeRepositoryFixture({
@@ -1742,5 +1750,5 @@ describe('Security Assurance Control Plane Provider', () => {
       await restartedSubagentFiber.dispose()
       await restartedSubprocessFiber.dispose()
     }
-  }, 90_000)
+  }, COMPOSITION_TEST_MS)
 })
