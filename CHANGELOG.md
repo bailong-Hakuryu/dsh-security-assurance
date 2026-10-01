@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Admit DeepSeek Harness `0.2.0-rc.2`, npm `latest` since 2026-09-29, into
+  the closed verified set and the exact DSH peer disjunction. It ships the
+  same Cordis graph as 0.2.0-rc.1 (`4.0.4`, loader `1.0.5`, include `1.0.9`),
+  so the Cordis peers are unchanged. Before admission its daily matrix
+  lanes failed only the four fail-closed version-admission checks in
+  `tests/invariant.spec.ts`; the build, typecheck, and joint E2E passed.
+  Release browser proofs now also run on 0.2.0-rc.2.
 - Exercise a real Control Plane Design decision wait in the dual-plugin tests:
   no Developer or Security Assessment may run before fresh user answers and
   Design Closure, and workspace drift must block continuation before a new

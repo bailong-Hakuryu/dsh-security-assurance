@@ -96,8 +96,8 @@ must be in the verified set: when npm `latest` moves to a Harness that is not
 yet admitted, the run fails closed instead of testing an older one. It must
 never turn generic Web availability into passed Workbench evidence.
 
-Run the same retained candidate on `0.1.5-rc.3`, `0.1.7-rc.2`, and
-`0.2.0-rc.1` before publication (ADR 0329). Set `DSH_BROWSER_HARNESS_VERSION` for each
+Run the same retained candidate on `0.1.5-rc.3`, `0.1.7-rc.2`, `0.2.0-rc.1`,
+and `0.2.0-rc.2` before publication (ADR 0329). Set `DSH_BROWSER_HARNESS_VERSION` for each
 run and use different proof output files and collector indexes: a single
 index cannot contain two `WORKBENCH` records. Do not repack between runs.
 Source rebuilds on the compatibility matrix do not establish compatibility
