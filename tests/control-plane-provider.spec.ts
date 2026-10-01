@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import { Inbox, type Agent } from '@deepseek-ai/dsh-agent'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { SESSION_FORMAT_VERSION, Session, SessionId, type SessionHeader } from '@deepseek-ai/dsh-session'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import type { SubagentProvider } from '@deepseek-ai/dsh-subagent'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
@@ -57,6 +59,10 @@ async function nodeRepositoryFixture(packageJson: unknown, extraPackages = 0): P
 function registerScriptedEngineeringProvider(
   ctx: Context,
   applyDeveloperChange?: () => Promise<void>,
+  options: {
+    readonly askDesignDecision?: boolean
+    readonly onDeveloperStart?: () => void
+  } = {},
 ): () => void {
   const outputs = {
     planner: {
@@ -122,9 +128,23 @@ function registerScriptedEngineeringProvider(
       if (role !== 'planner' && role !== 'developer' && role !== 'tester' && role !== 'reviewer') {
         throw new Error('Scripted Provider received an unknown Role')
       }
-      const structured = assignment === 'design' || assignment === 'design-completeness'
-        ? designOutputs[assignment]
-        : outputs[role]
+      const structured = assignment === 'design' && options.askDesignDecision
+        ? {
+            ...designOutputs.design,
+            outcome: 'needs_decision',
+            decisions: [{
+              subjectKey: 'scope.answer-change',
+              category: 'scope',
+              question: 'Change the fixture answer to 43?',
+              options: [{ optionId: 'A', label: 'Change it' }, { optionId: 'B', label: 'Keep it' }],
+              recommendedOptionId: 'A',
+              recommendationRationale: 'The declared result needs this bounded change.',
+            }],
+          }
+        : assignment === 'design' || assignment === 'design-completeness'
+          ? designOutputs[assignment]
+          : outputs[role]
+      if (role === 'developer') options.onDeveloperStart?.()
       if (role === 'developer' && applyDeveloperChange !== undefined && !developerChangeApplied) {
         await applyDeveloperChange()
         developerChangeApplied = true
@@ -138,6 +158,47 @@ function registerScriptedEngineeringProvider(
     },
   }
   return ctx.subagents.registerProvider(provider)
+}
+
+type ControlPlaneSnapshot = Awaited<ReturnType<EngineeringControlPlane['status']>>
+
+function decisionSessionAgent(repository: string) {
+  const id = SessionId(`security-control-plane-decision-${Math.random()}`)
+  const session = Session.create(id, [], {
+    version: SESSION_FORMAT_VERSION,
+    id,
+    createdAt: Date.now(),
+    isSeeded: false,
+    cwd: repository,
+  } as SessionHeader)
+  const inbox = new Inbox(session, { inserted() {}, discarded() {}, claimed() {} })
+  const agent = { id, session, inbox } as unknown as Agent
+  let turn = 0
+  return {
+    agent,
+    session,
+    inbox,
+    openTurn(message?: ReturnType<typeof createUserMessage>) {
+      if (turn > 0) session.append('turn/end', { turn, reason: { kind: 'completed' } })
+      if (message !== undefined) inbox.append('next-turn', message)
+      session.append('turn/start', { turn: ++turn })
+      return turn
+    },
+    claimTurn() {
+      const messages = inbox.claim('next-turn', turn)
+      for (const message of messages) session.append('user/message', message, { surfaceOp: 'append' })
+      return messages
+    },
+  }
+}
+
+async function freshDecisionMessage(snapshot: ControlPlaneSnapshot, text: string) {
+  const latestFact = Math.max(
+    Date.parse(snapshot.updatedAt),
+    ...(snapshot.designLedger?.decisions.map(decision => Date.parse(decision.askedAt)) ?? []),
+  )
+  while (Date.now() <= latestFact) await new Promise(resolve => setTimeout(resolve, 1))
+  return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
 }
 
 function registerCancellationFixtureAnalyzer(
@@ -703,6 +764,238 @@ describe('Security Assurance Control Plane Provider', () => {
       await adapterFiber.dispose()
       await controlPlaneFiber.dispose()
       await hostRepositoryFiber?.dispose()
+      await securityFiber.dispose()
+      disposeScriptedProvider()
+      await subagentFiber.dispose()
+      await subprocessFiber.dispose()
+    }
+  }, 30_000)
+
+  it.each([
+    { caseName: 'an unchanged workspace', mutateWhileWaiting: false },
+    { caseName: 'workspace drift requiring explicit resume', mutateWhileWaiting: true },
+  ])('keeps both plugins closed until claimed user decisions in $caseName', async ({ mutateWhileWaiting }) => {
+    const repository = await nodeRepositoryFixture({
+      name: 'dual-plugin-design-decision-fixture',
+      version: '1.0.0',
+      type: 'module',
+    })
+    const dshHome = await mkdtemp(join(tmpdir(), 'dsh-security-control-plane-decision-home-'))
+    temporaryRoots.push(dshHome)
+    const ctx = new Context()
+    const subprocessFiber = await ctx.plugin(LocalSubprocessRuntime)
+    const subagentFiber = await ctx.plugin(SubagentRuntime)
+    let developerStarts = 0
+    const disposeScriptedProvider = registerScriptedEngineeringProvider(ctx, async () => {
+      await writeFile(join(repository, 'index.js'), 'export const answer = 43\n', 'utf8')
+    }, { askDesignDecision: true, onDeveloperStart: () => { developerStarts += 1 } })
+    const securityFiber = await ctx.plugin(SecurityAssuranceService, { dshHome })
+    await ctx.securityAssurance.whenReady()
+    const invocation = referenceHostInvocation(ctx.securityAssurance)
+    const platform = process.platform
+    if (platform !== 'win32' && platform !== 'linux' && platform !== 'darwin') {
+      throw new Error(`unsupported test platform: ${platform}`)
+    }
+    const hostRepositoryFiber = await ctx.plugin(SecurityAssuranceHostRepositoryProvider, {
+      repositories: [{
+        schemaVersion: 1,
+        bindingId: 'current-workspace',
+        idempotencyKey: 'dual-plugin-design:register',
+        root: repository,
+        displayName: 'Dual-plugin decision fixture',
+        bindings: {
+          policyId: 'security/node-package-lifecycle',
+          assessmentProfileId: 'security/standard',
+          evidenceProtectionId: 'evidence/local-protected',
+          dataEgressPolicyId: 'egress/deny-by-default',
+          platform,
+          deliveryDestinationIds: [],
+        },
+      }],
+    })
+    const notApplicable = { mode: 'not_applicable' as const, reason: 'Not required by the decision fixture.' }
+    const controlPlaneFiber = await ctx.plugin(EngineeringControlPlane, {
+      dshHome,
+      subagentProvider: 'spawn',
+      maxSubagentDepth: 1,
+      rolePolicies: {
+        planner: { allowTools: [], denyTools: [] },
+        developer: { allowTools: [], denyTools: [] },
+        tester: { allowTools: [], denyTools: [] },
+        reviewer: { allowTools: [], denyTools: [] },
+      },
+      repositories: [{
+        root: repository,
+        verificationProfile: 'dual-plugin-decision-fixture',
+        assuranceProviders: [{
+          providerId: SECURITY_ASSURANCE_CONTROL_PLANE_DESCRIPTOR.providerId,
+          providerVersion: SECURITY_ASSURANCE_CONTROL_PLANE_DESCRIPTOR.providerVersion,
+          activation: 'required',
+          configuration: { repositoryBindingId: 'current-workspace' },
+        }],
+      }],
+      verificationProfiles: [{
+        name: 'dual-plugin-decision-fixture',
+        categories: {
+          functional: notApplicable,
+          negative: notApplicable,
+          regression: notApplicable,
+          security: notApplicable,
+        },
+      }],
+    })
+    await ctx.engineeringControlPlane.whenReady()
+    const adapterFiber = await ctx.plugin(SecurityAssuranceControlPlaneProvider)
+    const { agent, session, openTurn, claimTurn } = decisionSessionAgent(repository)
+    const signal = new AbortController().signal
+    const service = ctx.engineeringControlPlane
+    const assertWaiting = async (snapshot: ControlPlaneSnapshot) => {
+      expect(snapshot.status).toBe('BLOCKED')
+      expect(snapshot.writeLease.holderId).toBeUndefined()
+      expect(snapshot.assuranceProviderInvocations).toEqual([
+        expect.objectContaining({
+          descriptor: SECURITY_ASSURANCE_CONTROL_PLANE_DESCRIPTOR,
+          state: 'prepared',
+        }),
+      ])
+      expect(snapshot.assuranceSubjects ?? []).toEqual([])
+      expect(developerStarts).toBe(0)
+      const assessments = await ctx.securityAssurance.listAssessments(invocation, { schemaVersion: 1, limit: 10 })
+      expect(assessments).toMatchObject({ ok: true, value: { assessments: [] } })
+    }
+    try {
+      const started = await service.start(agent, {
+        idempotencyKey: 'dual-plugin-design:start',
+        objective: 'Change the fixture answer only after the user decides, then obtain Security Assurance',
+      }, signal)
+      const waiting = await waitForTerminalMission(ctx, agent, started.missionId)
+      expect(waiting.blocked?.reason.code).toBe('design_decision_required')
+      expect(waiting.designLedger?.decisions).toEqual([
+        expect.objectContaining({ decisionId: 'D1', kind: 'user_decision' }),
+      ])
+      await assertWaiting(waiting)
+      const decide = () => service.decide(agent, {
+        missionId: started.missionId,
+        expectedRevision: waiting.revision,
+        resolutions: [{ decisionId: 'D1', optionId: 'A' }],
+      }, signal)
+
+      openTurn()
+      await expect(decide()).rejects.toMatchObject({ code: 'decision_authority_denied' })
+      // A model-written surface message cannot impersonate a claimed human input.
+      session.append('user/message', await freshDecisionMessage(waiting, 'D1=A'), { surfaceOp: 'append' })
+      await expect(decide()).rejects.toMatchObject({ code: 'decision_authority_denied' })
+      openTurn(createUserMessage({
+        content: [{ type: 'text', text: 'D1=A' }],
+        source: { kind: 'dsh-security-assurance' },
+      }))
+      claimTurn()
+      await expect(decide()).rejects.toMatchObject({ code: 'decision_authority_denied' })
+      expect((await service.status(agent, started.missionId, signal)).revision).toBe(waiting.revision)
+      await assertWaiting(await service.status(agent, started.missionId, signal))
+      await expect(service.resume(agent, {
+        missionId: started.missionId,
+        expectedRevision: waiting.revision,
+      }, signal)).rejects.toMatchObject({ code: 'illegal_transition' })
+
+      if (mutateWhileWaiting) {
+        await writeFile(join(repository, 'index.js'), 'export const answer = 44\n', 'utf8')
+      }
+      const userMessage = await freshDecisionMessage(waiting, 'D1=A')
+      const decisionTurn = openTurn(userMessage)
+      // Merely queuing the true user's message does not authorize a decision.
+      await expect(decide()).rejects.toMatchObject({ code: 'decision_authority_denied' })
+      expect(claimTurn()).toEqual([userMessage])
+      const decided = await decide()
+      if (mutateWhileWaiting) {
+        expect(decided.status).toBe('BLOCKED')
+        const changed = await service.status(agent, started.missionId, signal)
+        expect(changed.blocked?.reason.code).toBe('workspace_changed')
+        expect(changed.writeLease.fencingToken).toBe(waiting.writeLease.fencingToken)
+        expect(changed.designLedger?.resolutions).toEqual([
+          expect.objectContaining({ decisionId: 'D1', authority: expect.objectContaining({ messageId: userMessage.id }) }),
+        ])
+        await assertWaiting(changed)
+        await service.resume(agent, {
+          missionId: started.missionId,
+          expectedRevision: changed.revision,
+          supplementalContext: 'Acknowledge the fixture workspace changed during the design wait.',
+        }, signal)
+      } else {
+        expect(decided.status).toBe('ANALYZING')
+      }
+      const closure = await waitForTerminalMission(ctx, agent, started.missionId)
+      expect(closure.blocked?.reason.code).toBe('design_decision_required')
+      expect(closure.writeLease.fencingToken).toBe(waiting.writeLease.fencingToken + 1)
+      expect(closure.designLedger?.decisions.at(-1)).toMatchObject({ decisionId: 'D2', kind: 'design_closure' })
+      await assertWaiting(closure)
+      await expect(service.decide(agent, {
+        missionId: started.missionId,
+        expectedRevision: closure.revision,
+        resolutions: [{ decisionId: 'D2', optionId: 'A' }],
+      }, signal)).rejects.toMatchObject({ code: 'decision_authority_denied' })
+      const closureMessage = await freshDecisionMessage(closure, 'D2=A')
+      const closureTurn = openTurn(closureMessage)
+      claimTurn()
+      await service.decide(agent, {
+        missionId: started.missionId,
+        expectedRevision: closure.revision,
+        resolutions: [{ decisionId: 'D2', optionId: 'A' }],
+      }, signal)
+      const approved = await waitForApprovedMission(ctx, agent, started.missionId)
+      expect(approved.status).toBe('APPROVED')
+      expect(developerStarts).toBe(1)
+      expect(approved.writeLease.fencingToken).toBe(closure.writeLease.fencingToken + 1)
+      expect(approved.designLedger?.resolutions.map(resolution => ({
+        decisionId: resolution.decisionId,
+        sessionId: resolution.authority.sessionId,
+        messageId: resolution.authority.messageId,
+        turn: resolution.authority.turn,
+      }))).toEqual([
+        { decisionId: 'D1', sessionId: String(session.id), messageId: userMessage.id, turn: decisionTurn },
+        { decisionId: 'D2', sessionId: String(session.id), messageId: closureMessage.id, turn: closureTurn },
+      ])
+      expect(approved.evidence.records.map(record => record.kind)).toContain('design-closure')
+      expect(approved.assuranceSubjects).toHaveLength(1)
+      const subject = approved.assuranceSubjects?.[0]?.subject
+      expect(subject).toMatchObject({
+        kind: 'git_worktree',
+        branch: approved.repository.branch,
+        head: approved.repository.head,
+      })
+      expect(approved.assuranceProviderInvocations).toEqual([
+        expect.objectContaining({ descriptor: SECURITY_ASSURANCE_CONTROL_PLANE_DESCRIPTOR, state: 'settled' }),
+      ])
+      const assessments = await ctx.securityAssurance.listAssessments(invocation, { schemaVersion: 1, limit: 10 })
+      if (!assessments.ok) throw new Error(`Assessment list failed: ${assessments.error.code}`)
+      expect(assessments.value.assessments).toHaveLength(1)
+      const assessmentId = assessments.value.assessments[0]?.assessmentId
+      if (assessmentId === undefined) throw new Error('The decided Mission produced no Security Assessment')
+      await expect(ctx.securityAssurance.getAssessment(invocation, {
+        schemaVersion: 1,
+        assessmentId,
+      })).resolves.toMatchObject({
+        ok: true,
+        value: {
+          state: 'SEALED',
+          subject: { kind: 'workspace_change' },
+
+          contract: {
+            assessmentMode: 'CHANGE',
+            target: {
+              kind: 'change',
+              baseCommit: approved.repository.head,
+              workspaceFingerprint: subject?.workspaceFingerprint,
+              producedChangeFingerprint: subject?.producedChangeFingerprint,
+              impactCone: 'POLICY_DEFAULT',
+            },
+          },
+        },
+      })
+    } finally {
+      await adapterFiber.dispose()
+      await controlPlaneFiber.dispose()
+      await hostRepositoryFiber.dispose()
       await securityFiber.dispose()
       disposeScriptedProvider()
       await subagentFiber.dispose()

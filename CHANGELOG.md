@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Exercise a real Control Plane Design decision wait in the dual-plugin tests:
+  no Developer or Security Assessment may run before fresh user answers and
+  Design Closure, and workspace drift must block continuation before a new
+  fenced lease and exact workspace-change assessment.
 - The release browser proof now defaults to the npm `latest` Harness, read
   at run time, instead of a hard-coded `0.1.5-rc.3`. An explicit
   `DSH_BROWSER_HARNESS_VERSION` still wins, and either must be in the verified
