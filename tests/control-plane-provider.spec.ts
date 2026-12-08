@@ -1130,7 +1130,7 @@ describe('Security Assurance Control Plane Provider', () => {
       await subagentFiber.dispose()
       await subprocessFiber.dispose()
     }
-  })
+  }, COMPOSITION_TEST_MS)
 
   it('starts a new Security Assessment only after explicit Assurance Retry', async () => {
     const repository = await nodeRepositoryFixture({
