@@ -117,7 +117,6 @@ jobs:
     name: ${{ matrix.track }} ${{ matrix.harness }} (${{ matrix.os }}, Node ${{ matrix.node }})
     needs: discover
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.track == 'recent' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
@@ -165,22 +164,36 @@ jobs:
             DSH Engineering Control Plane/pnpm-lock.yaml
 
       - name: Install Harness dependencies
+        id: install_harness
+        continue-on-error: ${{ matrix.track == 'recent' }}
         run: pnpm install --frozen-lockfile
         working-directory: deepseek-harness-latest
 
       - name: Build Harness
+        id: build_harness
+        if: steps.install_harness.outcome == 'success'
+        continue-on-error: ${{ matrix.track == 'recent' }}
         run: pnpm build
         working-directory: deepseek-harness-latest
 
       - name: Install Control Plane dependencies
+        id: install_cp
+        if: steps.build_harness.outcome == 'success'
+        continue-on-error: ${{ matrix.track == 'recent' }}
         run: pnpm install --frozen-lockfile
         working-directory: DSH Engineering Control Plane
 
       - name: Build Control Plane
+        id: build_cp
+        if: steps.install_cp.outcome == 'success'
+        continue-on-error: ${{ matrix.track == 'recent' }}
         run: pnpm build
         working-directory: DSH Engineering Control Plane
 
       - name: Install Security Assurance dependencies
+        id: install_sa
+        if: steps.build_cp.outcome == 'success'
+        continue-on-error: ${{ matrix.track == 'recent' }}
         run: pnpm install --frozen-lockfile
         working-directory: plugin
 
@@ -189,6 +202,9 @@ jobs:
       # SATISFIED / FAILED / INDETERMINATE gate propagation matrix and the
       # composition invariant against the Harness under test.
       - name: Run dual-plugin joint E2E and gate propagation
+        id: dual_plugin_e2e
+        if: steps.install_sa.outcome == 'success'
+        continue-on-error: ${{ matrix.track == 'recent' }}
         run: pnpm test:dual-plugin-e2e
         working-directory: plugin
 
@@ -196,5 +212,35 @@ jobs:
       # installed into a clean Harness profile, and a live Web probe plus the
       # persisted Host repository binding prove the release installation.
       - name: Pack both plugins and probe a fresh Harness profile
+        id: profile_smoke
+        if: steps.dual_plugin_e2e.outcome == 'success'
+        continue-on-error: ${{ matrix.track == 'recent' }}
         run: pnpm pack:profile-smoke
         working-directory: plugin
+
+      - name: Record unadmitted recent probe summary
+        if: always() && matrix.track == 'recent'
+        shell: bash
+        env:
+          HARNESS_VERSION: ${{ matrix.harness }}
+          INSTALL_HARNESS: ${{ steps.install_harness.outcome }}
+          BUILD_HARNESS: ${{ steps.build_harness.outcome }}
+          INSTALL_CP: ${{ steps.install_cp.outcome }}
+          BUILD_CP: ${{ steps.build_cp.outcome }}
+          INSTALL_SA: ${{ steps.install_sa.outcome }}
+          DUAL_PLUGIN_E2E: ${{ steps.dual_plugin_e2e.outcome }}
+          PROFILE_SMOKE: ${{ steps.profile_smoke.outcome }}
+        run: |
+          {
+            echo "### Unadmitted Harness probe: \`$HARNESS_VERSION\` (non-blocking)"
+            echo ""
+            echo "| Step | Outcome |"
+            echo "| --- | --- |"
+            echo "| Install Harness | \`$INSTALL_HARNESS\` |"
+            echo "| Build Harness | \`$BUILD_HARNESS\` |"
+            echo "| Install Control Plane | \`$INSTALL_CP\` |"
+            echo "| Build Control Plane | \`$BUILD_CP\` |"
+            echo "| Install Security Assurance | \`$INSTALL_SA\` |"
+            echo "| Dual-plugin joint E2E | \`$DUAL_PLUGIN_E2E\` |"
+            echo "| Packed profile smoke | \`$PROFILE_SMOKE\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
