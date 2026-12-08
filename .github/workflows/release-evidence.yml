@@ -61,7 +61,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@73e469902396342080a22de3beae0271bf1b415b # v6.1.1
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
 
@@ -215,7 +215,7 @@ jobs:
           path: release-artifacts
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@73e469902396342080a22de3beae0271bf1b415b # v6.1.1
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
 

@@ -2,7 +2,7 @@
 // Rewrites relative TypeScript source specifiers (`.ts` / `.tsx`) inside emitted
 // declaration files (`lib/types/**/*.d.ts`) to `.js` so external TypeScript
 // consumers resolve declarations cleanly under `NodeNext` / `Node16` / `Bundler`.
-import { readdir, readFile, writeFile } from 'node:fs/promises'
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 const typesRoot = resolve(process.cwd(), 'lib', 'types')
@@ -26,3 +26,4 @@ async function walk(directory) {
 }
 
 await walk(typesRoot)
+await rm(resolve(process.cwd(), 'lib', 'chunks'), { recursive: true, force: true })
