@@ -4,6 +4,12 @@ function bridgeStrictCodecs(descriptors) {
     typeof value?.parse === 'function'
     || typeof value?.['~standard']?.validate === 'function'
   )
+  const defineOwn = (target, key, descriptor) => {
+    const own = Object.getOwnPropertyDescriptor(target, key)
+    if (own === undefined || own.configurable) {
+      Object.defineProperty(target, key, descriptor)
+    }
+  }
   const bridge = codec => {
     if (codec?.mode !== 'strict' || typeof codec.typeSymbol !== 'string' || !codec.typeSymbol) {
       throw new TypeError('Security Remote requires a named strict codec')
@@ -15,7 +21,12 @@ function bridgeStrictCodecs(descriptors) {
       const schema = codec.schema
       if (!isParser(schema)) throw new TypeError('Security Remote codec has no parser')
       if (codec.create === undefined && Object.isExtensible(codec)) {
-        codec.create = () => schema
+        defineOwn(codec, 'create', {
+          configurable: true,
+          enumerable: true,
+          value: () => schema,
+          writable: true,
+        })
       }
     } else {
       if (typeof codec.create !== 'function') throw new TypeError('Security Remote codec has no factory')
@@ -29,11 +40,18 @@ function bridgeStrictCodecs(descriptors) {
         }
         return schema
       }
-      if (!Object.isFrozen(codec)) {
-        codec.create = materialize
-      }
       if (Object.isExtensible(codec)) {
-        Object.defineProperty(codec, 'schema', { enumerable: true, get: materialize })
+        defineOwn(codec, 'create', {
+          configurable: true,
+          enumerable: true,
+          value: materialize,
+          writable: true,
+        })
+        defineOwn(codec, 'schema', {
+          configurable: true,
+          enumerable: true,
+          get: materialize,
+        })
       }
     }
   }

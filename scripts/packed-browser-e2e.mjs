@@ -441,8 +441,10 @@ async function dismissHostOnboarding(page, labels, required = false) {
     return true
   }
   const noticeDismissed = await dismiss(labels.notice, labels.continue)
-  // Harness 0.2.2+ shows an account/API-key chooser before the provider setup step.
-  const accountDialog = page.getByRole('dialog', { name: labels.account })
+  // Harness 0.2.2+ shows an account/API-key chooser ("Get started" / "开始使用")
+  // before the provider setup step; use exact: true so it never substring-matches
+  // "Add an API key to get started" on Harness 0.1.5–0.2.0.
+  const accountDialog = page.getByRole('dialog', { name: labels.account, exact: true })
   const accountVisible = await accountDialog.waitFor({ state: 'visible', timeout: 3_000 })
     .then(() => true, () => false)
   if (accountVisible) {
