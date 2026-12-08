@@ -496,4 +496,8 @@ describe('Harness Compatibility workflow contract', () => {
     expect(workflow).toContain('pnpm test:dual-plugin-e2e')
     expect(workflow).toContain('pnpm pack:profile-smoke')
   })
+
+  it('keeps admitted lanes blocking while allowing unadmitted recent probes to fail closed without turning main red', () => {
+    expect(workflow).toContain("continue-on-error: ${{ matrix.track == 'recent' }}")
+  })
 })

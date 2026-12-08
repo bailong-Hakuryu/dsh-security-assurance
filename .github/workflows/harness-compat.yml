@@ -4,9 +4,11 @@ name: Harness Compatibility
 # Security Assurance owns this workflow for both plugins; Control Plane keeps
 # its own independent CI. A daily discovery lists the official Harness tags
 # and feeds them into the test matrix verbatim, so a newly published Harness
-# tag enters verification automatically. Unverified tags fail closed: the
-# composition invariant only admits the declared supported set, and discovery
-# never skips a missing version silently.
+# tag enters verification automatically. Admitted (`target` / `supported`) and
+# explicit (`manual`) lanes are strict blocking gates; unadmitted `recent`
+# upstream tags still fail closed inside their test assertions, but run as
+# non-blocking forward-compatibility probes (`continue-on-error`) so upstream
+# alpha releases do not turn `main` red before deliberate admission.
 
 on:
   schedule:
@@ -115,6 +117,7 @@ jobs:
     name: ${{ matrix.track }} ${{ matrix.harness }} (${{ matrix.os }}, Node ${{ matrix.node }})
     needs: discover
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.track == 'recent' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
