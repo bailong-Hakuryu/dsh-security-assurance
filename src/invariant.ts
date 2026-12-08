@@ -1,9 +1,11 @@
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type { InvariantInstaller } from '@deepseek-ai/dsh-invariants'
 import {
   SUPPORTED_HARNESS_VERSIONS,
 } from './contracts.ts'
+import { getHostRepositoryBootstrap } from './internal/authority.ts'
 import { evaluateHarnessVersionAdmission } from './internal/harness-version-admission.ts'
 import {
   createHarnessVerificationOwner,
@@ -54,8 +56,8 @@ const REQUIRED_PUBLIC_METHODS = Object.freeze([
 const REQUIRED_BUNDLE_DEPENDENCIES = Object.freeze([
   '@deepseek-ai/cordis',
   '@deepseek-ai/cordis-plugin-loader',
-  '@deepseek-ai/dsh-invariants',
   '@deepseek-ai/dsh-typert-registry',
+  '@deepseek-ai/dsh-typert-protocol',
   'zod',
 ] as const)
 
@@ -96,6 +98,7 @@ interface TypertLike {
 }
 
 interface PackageManifest {
+  readonly name?: unknown
   readonly version?: unknown
 }
 
@@ -104,6 +107,54 @@ interface HostRepositoryProviderLike {
 }
 
 const require = createRequire(import.meta.url)
+
+function candidateResolvers(): readonly NodeRequire[] {
+  const resolvers: NodeRequire[] = [require]
+  const seen = new Set<string>([import.meta.url])
+  const addFromFile = (filePath: string): NodeRequire | undefined => {
+    try {
+      const resolvedPath = realpathSync(filePath)
+      if (seen.has(resolvedPath)) return undefined
+      seen.add(resolvedPath)
+      const created = createRequire(resolvedPath)
+      resolvers.push(created)
+      return created
+    } catch {
+      return undefined
+    }
+  }
+  const entryArg = process.argv[1]
+  if (typeof entryArg === 'string' && entryArg.length > 0 && existsSync(entryArg)) {
+    const hostRequire = addFromFile(entryArg)
+    if (hostRequire !== undefined) {
+      const hopResolvers: NodeRequire[] = [hostRequire]
+      for (const anchor of [
+        '@deepseek-ai/dsh-base',
+        '@deepseek-ai/dsh-web-app',
+        '@deepseek-ai/dsh-typert-registry',
+      ]) {
+        const snapshot = hopResolvers.slice()
+        for (const parent of snapshot) {
+          let resolved: NodeRequire | undefined
+          try {
+            resolved = addFromFile(parent.resolve(anchor))
+          } catch {
+            try {
+              resolved = addFromFile(parent.resolve(`${anchor}/package.json`))
+            } catch {
+              // Optional anchor absent from this Harness profile layout.
+            }
+          }
+          if (resolved !== undefined) {
+            hopResolvers.push(resolved)
+            break
+          }
+        }
+      }
+    }
+  }
+  return resolvers
+}
 
 function pass(id: string, message: string): HarnessVerificationCheck {
   return Object.freeze({ id, status: 'PASS', required: true, message })
@@ -143,20 +194,50 @@ function serviceFromContext(ctx: Context, name: string): unknown {
   }
 }
 
-function packageVersion(packageName: string): string {
-  const manifest = require(`${packageName}/package.json`) as PackageManifest
-  if (typeof manifest.version !== 'string') {
-    throw new TypeError(`${packageName} package version is unavailable`)
+function packageVersionFromResolver(resolver: NodeRequire, packageName: string): string | undefined {
+  try {
+    const manifest = resolver(`${packageName}/package.json`) as PackageManifest
+    if (typeof manifest.version === 'string') return manifest.version
+  } catch {
+    // Fall back to resolving the package entry point and walking up to its
+    // manifest when a Harness package omits `./package.json` from exports.
   }
-  return manifest.version
+  try {
+    const entry = resolver.resolve(packageName)
+    let current = dirname(entry)
+    for (let depth = 0; depth < 8; depth += 1) {
+      const candidate = join(current, 'package.json')
+      if (existsSync(candidate)) {
+        const manifest = JSON.parse(readFileSync(candidate, 'utf8')) as PackageManifest
+        if (manifest.name === packageName && typeof manifest.version === 'string') {
+          return manifest.version
+        }
+      }
+      const parent = dirname(current)
+      if (parent === current) break
+      current = parent
+    }
+  } catch {
+    // Try next resolver (e.g., host Harness runtime outside profile node_modules).
+  }
+  return undefined
+}
+
+function packageVersion(packageName: string): string {
+  for (const resolver of candidateResolvers()) {
+    const version = packageVersionFromResolver(resolver, packageName)
+    if (version !== undefined) return version
+  }
+  throw new TypeError(`${packageName} package version is unavailable`)
 }
 
 function verifyHarnessVersion(): HarnessVerificationCheck {
   const id = 'composition.harness-version'
   try {
     const harnessPackages = [
-      '@deepseek-ai/dsh-invariants',
       '@deepseek-ai/dsh-typert-registry',
+      '@deepseek-ai/dsh-typert-protocol',
+      '@deepseek-ai/dsh-tools',
     ] as const
     const resolved = harnessPackages.map(packageName => ({
       packageName,
@@ -180,14 +261,12 @@ function verifyHarnessVersion(): HarnessVerificationCheck {
 function verifyRequiredServiceDefinitions(ctx: Context): HarnessVerificationCheck {
   const id = 'composition.required-service-definitions'
   const securityAssurance = serviceFromContext(ctx, SERVICE_KEY) as Record<PropertyKey, unknown> | undefined
-  const invariants = serviceFromContext(ctx, 'invariants') as { register?: unknown } | undefined
   const loader = serviceFromContext(ctx, 'loader') as { entries?: unknown } | undefined
   const typert = serviceFromContext(ctx, 'typert') as { getPackage?: unknown } | undefined
   const missing: string[] = []
   if (securityAssurance === undefined
     || typeof securityAssurance.getHealth !== 'function'
     || typeof securityAssurance[RECEIVE_HARNESS_VERIFICATION] !== 'function') missing.push(SERVICE_KEY)
-  if (invariants === undefined || typeof invariants.register !== 'function') missing.push('invariants')
   if (loader === undefined || typeof loader.entries !== 'function') missing.push('loader')
   if (typert === undefined || typeof typert.getPackage !== 'function') missing.push('typert')
   return missing.length === 0
@@ -312,12 +391,14 @@ function verificationReceiver(ctx: Context): HarnessVerificationReceiver | undef
 }
 
 export const name = 'security-assurance-invariant'
-export const inject = ['invariants']
+export const inject = [SERVICE_KEY]
 
-function installVerification(ctx: Context, hostBootstrapFailure?: unknown): void {
+function installVerification(ctx: Context, hostBootstrapFailure?: unknown): () => void {
   const owner = createHarnessVerificationOwner()
   const receiver = verificationReceiver(ctx)
-  if (receiver === undefined) return
+  if (receiver === undefined) {
+    throw new Error('Security Assurance verification receiver is unavailable')
+  }
   const verification = performVerification(ctx)
   const checks = hostBootstrapFailure === undefined
     ? verification.checks
@@ -330,35 +411,86 @@ function installVerification(ctx: Context, hostBootstrapFailure?: unknown): void
           message: `Host Repository bootstrap unavailable: ${sanitizeErrorMessage(hostBootstrapFailure)}.`,
         },
       ])
-  receiver(HARNESS_VERIFICATION_AUTHORITY, owner, {
+  const accepted = receiver(HARNESS_VERIFICATION_AUTHORITY, owner, {
     result: hostBootstrapFailure === undefined ? verification.result : 'FAIL',
     checks,
   })
-  ctx.effect(() => () => {
+  if (!accepted) {
+    throw new Error('Security Assurance rejected harness verification contribution')
+  }
+  const revoke = (): void => {
     receiver(HARNESS_VERIFICATION_AUTHORITY, owner, undefined)
-  })
+  }
+  ctx.effect(() => revoke)
+  return revoke
 }
 
-const install: InvariantInstaller = Object.assign((ctx: Context) => {
-  installVerification(ctx)
-}, { inject: [SERVICE_KEY] })
+function loaderHasEnabledPlugin(ctx: Context, pluginName: string): boolean {
+  try {
+    const loader = serviceFromContext(ctx, 'loader') as LoaderLike | undefined
+    if (loader === undefined || typeof loader.entries !== 'function') return false
+    for (const entry of loader.entries()) {
+      if (entry.options?.name === pluginName && entry.options.disabled !== true) {
+        return true
+      }
+    }
+  } catch {
+    return false
+  }
+  return false
+}
 
-/** Register the dormant package-owned check after direct-use Host bootstrap settles. */
+async function waitUntil(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+  if (predicate()) return
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 25))
+    if (predicate()) return
+  }
+}
+
+/**
+ * Self-contained composition verifier compatible with Harness 0.1.2 through 0.2.2+
+ * without depending on the removed `@deepseek-ai/dsh-invariants` registry.
+ */
 export async function apply(ctx: Context): Promise<() => void> {
+  const service = serviceFromContext(ctx, SERVICE_KEY)
+  if (
+    getHostRepositoryBootstrap(service) === undefined
+    && serviceFromContext(ctx, 'securityAssuranceHostRepositories') === undefined
+    && loaderHasEnabledPlugin(ctx, `${PACKAGE_NAME}/host-repository-provider`)
+  ) {
+    await waitUntil(() => (
+      getHostRepositoryBootstrap(service) !== undefined
+      || serviceFromContext(ctx, 'securityAssuranceHostRepositories') !== undefined
+    ))
+  }
+  const trackedBootstrap = getHostRepositoryBootstrap(service)
   const hostRepositories = serviceFromContext(ctx, 'securityAssuranceHostRepositories') as
     Partial<HostRepositoryProviderLike> | undefined
   let hostBootstrapFailure: unknown
-  if (typeof hostRepositories?.whenReady === 'function') {
+  if (trackedBootstrap !== undefined) {
+    try {
+      await trackedBootstrap
+    } catch (error) {
+      hostBootstrapFailure = error
+    }
+  } else if (typeof hostRepositories?.whenReady === 'function') {
     try {
       await hostRepositories.whenReady()
     } catch (error) {
       hostBootstrapFailure = error
     }
   }
-  const installer = hostBootstrapFailure === undefined
-    ? install
-    : Object.assign((installerCtx: Context) => {
-        installVerification(installerCtx, hostBootstrapFailure)
-      }, { inject: [SERVICE_KEY] }) satisfies InvariantInstaller
-  return Promise.resolve(ctx.invariants.register(PACKAGE_NAME, installer))
+  if (loaderHasEnabledPlugin(ctx, '@deepseek-ai/dsh-typert-loader')) {
+    const hasTypertPackage = (): boolean => {
+      try {
+        return getTypertPackage(ctx) !== undefined
+      } catch {
+        return true
+      }
+    }
+    await waitUntil(hasTypertPackage)
+  }
+  return installVerification(ctx, hostBootstrapFailure)
 }

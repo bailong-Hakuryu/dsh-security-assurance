@@ -1,14 +1,21 @@
 import { createHash } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import { Context, Service } from '@deepseek-ai/cordis'
+import Schema from '@deepseek-ai/schemastery'
 import z from 'zod'
 import type {
   RepositoryBindingsV1,
   RepositoryId,
+  RepositorySnapshotV1,
   RepositoryState,
 } from './contracts.ts'
 import { repositoryBindingsV1Schema } from './contracts.ts'
-import { createTrustedCallerChannel, resolveTrustedInvocation } from './internal/authority.ts'
+import {
+  createTrustedCallerChannel,
+  recordHostRepositoryBootstrap,
+  resolveHostRepositoryByCanonicalRoot,
+  resolveTrustedInvocation,
+} from './internal/authority.ts'
 import { deepFreeze } from './internal/freeze.ts'
 import type { SecurityAssuranceService } from './index.ts'
 
@@ -38,6 +45,25 @@ export interface Config {
   readonly repositories: readonly HostRepositoryRegistrationV1[]
 }
 
+/** Harness/Cordis Schemastery configuration schema for Loader validation. */
+export const Config: Schema<Config> = Schema.object({
+  repositories: Schema.array(Schema.object({
+    schemaVersion: Schema.const(1).required(),
+    bindingId: Schema.string().required(),
+    idempotencyKey: Schema.string(),
+    root: Schema.string().required(),
+    displayName: Schema.string().required(),
+    bindings: Schema.object({
+      policyId: Schema.string().required(),
+      assessmentProfileId: Schema.string().required(),
+      evidenceProtectionId: Schema.string().required(),
+      dataEgressPolicyId: Schema.string().required(),
+      platform: Schema.union(['win32', 'linux', 'darwin'] as const).required(),
+      deliveryDestinationIds: Schema.array(Schema.string()).required(),
+    }).required(),
+  })).required(),
+}) as unknown as Schema<Config>
+
 const configSchema: z.ZodType<Config> = z.strictObject({
   repositories: z.array(hostRepositoryRegistrationV1Schema).min(1).max(64),
 })
@@ -57,12 +83,23 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+function sameBindings(left: RepositoryBindingsV1, right: RepositoryBindingsV1): boolean {
+  return left.policyId === right.policyId
+    && left.assessmentProfileId === right.assessmentProfileId
+    && left.evidenceProtectionId === right.evidenceProtectionId
+    && left.dataEgressPolicyId === right.dataEgressPolicyId
+    && left.platform === right.platform
+    && left.deliveryDestinationIds.length === right.deliveryDestinationIds.length
+    && left.deliveryDestinationIds.every((id, index) => id === right.deliveryDestinationIds[index])
+}
+
 /**
  * Trusted Host Adapter that registers configured roots through the root Security Service.
  * It exposes only path-free registration bindings and never returns a Security Invocation.
  */
 export class SecurityAssuranceHostRepositoryProvider extends Service {
   static inject = ['securityAssurance']
+  static readonly Config = Config
 
   private readonly ready: Promise<void>
   private readonly resolved = new Map<string, HostRepositoryBindingV1>()
@@ -72,11 +109,13 @@ export class SecurityAssuranceHostRepositoryProvider extends Service {
     super(ctx, 'securityAssuranceHostRepositories')
     this.ready = this.initialize(ctx.securityAssurance, config)
     void this.ready.catch(() => {})
+    const clearBootstrap = recordHostRepositoryBootstrap(ctx.securityAssurance, this.ready)
     ctx.effect(async () => {
       await this.ready
       return () => {
         this.disposed = true
         this.resolved.clear()
+        clearBootstrap()
       }
     }, 'Security Assurance Host Repository Provider teardown')
   }
@@ -117,7 +156,8 @@ export class SecurityAssuranceHostRepositoryProvider extends Service {
     const invocation = resolveTrustedInvocation(service, createTrustedCallerChannel({
       kind: 'host-operator',
       principalId: 'security-assurance-host-repository-provider',
-      permissions: ['repository:admin'],
+      permissions: ['repository:admin', 'repository:read'],
+      isHostBootstrap: true,
     }))
     for (const registration of parsed.data.repositories) {
       const canonicalRoot = await realpath(registration.root)
@@ -134,15 +174,69 @@ export class SecurityAssuranceHostRepositoryProvider extends Service {
         displayName: registration.displayName,
         bindings: registration.bindings,
       })
-      if (!result.ok) {
+      if (result.ok) {
+        this.resolved.set(registration.bindingId, deepFreeze({
+          schemaVersion: 1,
+          bindingId: registration.bindingId,
+          repositoryId: result.value.repositoryId,
+          repositoryRevision: result.value.repositoryRevision,
+          state: result.value.acceptedState,
+        }))
+        continue
+      }
+      if (result.error.code !== 'CONFLICT' && result.error.code !== 'IDEMPOTENCY_CONFLICT') {
         throw new Error(`Host Repository registration failed with ${result.error.code}`)
+      }
+      const existing: RepositorySnapshotV1 | undefined = await resolveHostRepositoryByCanonicalRoot(
+        service,
+        invocation,
+        canonicalRoot,
+      )
+      if (existing === undefined) {
+        throw new Error(`Host Repository registration failed with ${result.error.code}`)
+      }
+      if (existing.state !== 'ENABLED') {
+        throw new Error(`Host Repository '${registration.bindingId}' is disabled and cannot be reconciled automatically`)
+      }
+      if (
+        existing.displayName === registration.displayName
+        && sameBindings(existing.bindings, registration.bindings)
+      ) {
+        this.resolved.set(registration.bindingId, deepFreeze({
+          schemaVersion: 1,
+          bindingId: registration.bindingId,
+          repositoryId: existing.repositoryId,
+          repositoryRevision: existing.repositoryRevision,
+          state: existing.state,
+        }))
+        continue
+      }
+      const reconcileDigest = createHash('sha256')
+        .update(JSON.stringify({
+          repositoryId: existing.repositoryId,
+          expectedRepositoryRevision: existing.repositoryRevision,
+          displayName: registration.displayName,
+          bindings: registration.bindings,
+        }))
+        .digest('hex')
+      const updated = await service.updateRepository(invocation, {
+        schemaVersion: 1,
+        contractVersion: 1,
+        idempotencyKey: `host-repository-provider:reconcile:${reconcileDigest}`,
+        repositoryId: existing.repositoryId,
+        expectedRepositoryRevision: existing.repositoryRevision,
+        displayName: registration.displayName,
+        bindings: registration.bindings,
+      })
+      if (!updated.ok) {
+        throw new Error(`Host Repository reconciliation failed with ${updated.error.code}`)
       }
       this.resolved.set(registration.bindingId, deepFreeze({
         schemaVersion: 1,
         bindingId: registration.bindingId,
-        repositoryId: result.value.repositoryId,
-        repositoryRevision: result.value.repositoryRevision,
-        state: result.value.acceptedState,
+        repositoryId: updated.value.repositoryId,
+        repositoryRevision: updated.value.repositoryRevision,
+        state: updated.value.acceptedState,
       }))
     }
   }
@@ -157,4 +251,4 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   await provider.whenReady()
 }
 
-export default { name, inject, apply }
+export default { name, inject, Config, apply }

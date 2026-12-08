@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Dirent } from 'node:fs'
+import { constants, type Dirent } from 'node:fs'
 import {
   chmod,
   mkdir,
@@ -82,6 +82,7 @@ const internalExportRecordV1Schema = z.strictObject({
   requestDigest: z.string().regex(/^[0-9a-f]{64}$/),
   receipt: exportRequestReceiptV1Schema,
   view: exportStatusV1Schema,
+  downloadedAt: z.iso.datetime({ offset: true }).optional(),
 })
 
 interface InternalExportRecordV1 extends z.infer<typeof internalExportRecordV1Schema> {}
@@ -224,25 +225,37 @@ function artifactPath(root: string, exportId: ExportId): string {
 }
 
 async function assertLocalAuditDirectory(root: string): Promise<string> {
-  const directory = join(root, 'destinations', 'local-audit')
+  const destinationsDir = join(root, 'destinations')
+  const destinationsStatus = await lstat(destinationsDir)
+  if (!destinationsStatus.isDirectory() || destinationsStatus.isSymbolicLink()) {
+    throw new Error('local audit destinations parent is not a regular directory')
+  }
+  const directory = join(destinationsDir, 'local-audit')
   const status = await lstat(directory)
   if (!status.isDirectory() || status.isSymbolicLink()) {
     throw new Error('local audit destination is not a regular directory')
   }
+  const canonicalRoot = await realpath(root)
+  const expectedDirectory = join(canonicalRoot, 'destinations', 'local-audit')
   const resolved = await realpath(directory)
   if ((process.platform === 'win32' ? resolved.toLocaleLowerCase('en-US') : resolved)
-    !== (process.platform === 'win32' ? directory.toLocaleLowerCase('en-US') : directory)) {
+    !== (process.platform === 'win32' ? expectedDirectory.toLocaleLowerCase('en-US') : expectedDirectory)) {
     throw new Error('local audit destination path is not canonical')
   }
   return directory
 }
 
 async function readBoundedArtifact(path: string, expectedByteLength: number): Promise<Buffer> {
-  const handle = await open(path, 'r')
+  const preStatus = await lstat(path)
+  if (preStatus.isSymbolicLink() || !preStatus.isFile()) {
+    throw new ExportDeliveryError('UNAVAILABLE', 'The delivered Export artifact is not a regular file')
+  }
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
     const metadata = await handle.stat()
     if (
-      metadata.size !== expectedByteLength
+      !metadata.isFile()
+      || metadata.size !== expectedByteLength
       || metadata.size <= 0
       || metadata.size > MAX_EXPORT_DOWNLOAD_BYTES
     ) {
@@ -363,7 +376,7 @@ async function replaceRecord(root: string, record: InternalExportRecordV1): Prom
 /** Durable, path-hiding Delivery module for the first registered local-audit destination. */
 export class ExportDeliveryModule {
   private readonly root: string
-  private readonly inFlight = new Map<ExportId, Promise<ExportStatusV1>>()
+  private readonly inFlight = new Map<ExportId, Promise<void>>()
 
   constructor(
     securityRoot: string,
@@ -723,6 +736,13 @@ export class ExportDeliveryModule {
     if (view.artifact.digest.byteLength > MAX_EXPORT_DOWNLOAD_BYTES) {
       throw new ExportDeliveryError('CONFLICT', 'The Export artifact exceeds the bounded browser download limit')
     }
+    const currentRecord = await readRecord(this.root, request.exportId)
+    if (currentRecord === undefined || !ownerMatches(currentRecord, authority)) {
+      throw new ExportDeliveryError('NOT_FOUND', 'The Export does not exist')
+    }
+    if (currentRecord.downloadedAt !== undefined) {
+      throw new ExportDeliveryError('CAPABILITY_CONSUMED', 'The one-use Export download has already been consumed')
+    }
     const issuedAt = this.now()
     const expiresAt = new Date(Math.min(
       Date.parse(view.expiresAt),
@@ -745,44 +765,58 @@ export class ExportDeliveryModule {
     capability: OneUseExportDownloadCapability,
   ): Promise<ExportDownloadV1> {
     const claim = capability.claim(authority, this.now())
-    let bytes: Buffer
-    try {
-      const expectedByteLength = claim.view.artifact?.digest.byteLength
-      if (expectedByteLength === undefined) {
-        throw new ExportDeliveryError('UNAVAILABLE', 'The delivered Export record lost its artifact')
+    return this.exclusiveValue(claim.view.exportId, async () => {
+      const record = await readRecord(this.root, claim.view.exportId)
+      if (record === undefined || !ownerMatches(record, authority)) {
+        throw new ExportDeliveryError('NOT_FOUND', 'The Export does not exist')
       }
-      bytes = await readBoundedArtifact(claim.artifactFile, expectedByteLength)
-    } catch (error) {
-      if (error instanceof ExportDeliveryError) throw error
-      throw new ExportDeliveryError('UNAVAILABLE', 'The delivered Export artifact is unavailable')
-    }
-    const artifact = claim.view.artifact
-    if (artifact === null) throw new ExportDeliveryError('UNAVAILABLE', 'The delivered Export record lost its artifact')
-    const actualDigest = binaryDigest('application/vnd.dsh.security.export+json', bytes)
-    if (canonicalJson(actualDigest) !== canonicalJson(artifact.digest)) {
-      throw new ExportDeliveryError('UNAVAILABLE', 'The delivered Export artifact failed digest verification')
-    }
-    if (bytes.byteLength > MAX_EXPORT_DOWNLOAD_BYTES) {
-      throw new ExportDeliveryError('CONFLICT', 'The Export artifact exceeds the bounded browser download limit')
-    }
-    return exportDownloadV1Schema.parse({
-      schemaVersion: 1,
-      kind: 'DOWNLOAD',
-      exportId: claim.view.exportId,
-      assessmentId: claim.view.assessmentId,
-      assessmentRevision: claim.view.assessmentRevision,
-      artifactId: artifact.artifactId,
-      fileName: `dsh-security-${claim.view.assessmentId}-${claim.view.exportId.slice(7, 19)}.json`,
-      mediaType: 'application/vnd.dsh.security.export+json',
-      byteLength: bytes.byteLength,
-      digest: actualDigest,
-      capability: {
-        kind: 'CONSUMED_ONE_USE',
-        issuedAt: claim.issuedAt,
-        expiresAt: claim.expiresAt,
-        consumedAt: claim.consumedAt,
-      },
-      content: { encoding: 'base64', value: bytes.toString('base64') },
+      if (record.downloadedAt !== undefined) {
+        throw new ExportDeliveryError('CAPABILITY_CONSUMED', 'The one-use Export download has already been consumed')
+      }
+      let bytes: Buffer
+      try {
+        await assertLocalAuditDirectory(this.root)
+        const expectedByteLength = claim.view.artifact?.digest.byteLength
+        if (expectedByteLength === undefined) {
+          throw new ExportDeliveryError('UNAVAILABLE', 'The delivered Export record lost its artifact')
+        }
+        bytes = await readBoundedArtifact(claim.artifactFile, expectedByteLength)
+      } catch (error) {
+        if (error instanceof ExportDeliveryError) throw error
+        throw new ExportDeliveryError('UNAVAILABLE', 'The delivered Export artifact is unavailable')
+      }
+      const artifact = claim.view.artifact
+      if (artifact === null) throw new ExportDeliveryError('UNAVAILABLE', 'The delivered Export record lost its artifact')
+      const actualDigest = binaryDigest('application/vnd.dsh.security.export+json', bytes)
+      if (canonicalJson(actualDigest) !== canonicalJson(artifact.digest)) {
+        throw new ExportDeliveryError('UNAVAILABLE', 'The delivered Export artifact failed digest verification')
+      }
+      if (bytes.byteLength > MAX_EXPORT_DOWNLOAD_BYTES) {
+        throw new ExportDeliveryError('CONFLICT', 'The Export artifact exceeds the bounded browser download limit')
+      }
+      await replaceRecord(this.root, internalExportRecordV1Schema.parse({
+        ...record,
+        downloadedAt: claim.consumedAt,
+      }))
+      return exportDownloadV1Schema.parse({
+        schemaVersion: 1,
+        kind: 'DOWNLOAD',
+        exportId: claim.view.exportId,
+        assessmentId: claim.view.assessmentId,
+        assessmentRevision: claim.view.assessmentRevision,
+        artifactId: artifact.artifactId,
+        fileName: `dsh-security-${claim.view.assessmentId}-${claim.view.exportId.slice(7, 19)}.json`,
+        mediaType: 'application/vnd.dsh.security.export+json',
+        byteLength: bytes.byteLength,
+        digest: actualDigest,
+        capability: {
+          kind: 'CONSUMED_ONE_USE',
+          issuedAt: claim.issuedAt,
+          expiresAt: claim.expiresAt,
+          consumedAt: claim.consumedAt,
+        },
+        content: { encoding: 'base64', value: bytes.toString('base64') },
+      })
     })
   }
 
@@ -798,20 +832,20 @@ export class ExportDeliveryModule {
   }
 
   private exclusive(exportId: ExportId, action: () => Promise<ExportStatusV1>): Promise<ExportStatusV1> {
+    return this.exclusiveValue(exportId, action)
+  }
+
+  private exclusiveValue<T>(exportId: ExportId, action: () => Promise<T>): Promise<T> {
     const existing = this.inFlight.get(exportId)
     const preceding = existing === undefined
       ? Promise.resolve()
       : existing.then(() => {}, () => {})
     const task = preceding.then(action)
-    this.inFlight.set(exportId, task)
-    void task.then(
-      () => {
-        if (this.inFlight.get(exportId) === task) this.inFlight.delete(exportId)
-      },
-      () => {
-        if (this.inFlight.get(exportId) === task) this.inFlight.delete(exportId)
-      },
-    )
+    const tracked = task.then(() => undefined, () => undefined)
+    this.inFlight.set(exportId, tracked)
+    void tracked.finally(() => {
+      if (this.inFlight.get(exportId) === tracked) this.inFlight.delete(exportId)
+    })
     return task
   }
 

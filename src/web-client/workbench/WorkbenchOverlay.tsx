@@ -184,7 +184,7 @@ export function WorkbenchOverlay({
     }
     if (event.key === 'Tab') {
       const focusable = [...(dialogRef.current?.querySelectorAll<HTMLElement>(
-        'button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled])',
+        'a[href],button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])',
       ) ?? [])]
       const first = focusable.at(0)
       const last = focusable.at(-1)
@@ -2282,6 +2282,11 @@ function RiskDecisionForm({
   const [rationale, setRationale] = useState('')
   const [controls, setControls] = useState('')
   const [expiresAt, setExpiresAt] = useState('')
+  useEffect(() => {
+    setRationale('')
+    setControls('')
+    setExpiresAt('')
+  }, [action.expectedAssessmentRevision, action.finding.recordId])
   const option = action.options.find(candidate => candidate.decision === decision)
   const exactMatch = option?.decision === 'ACCEPT' && option.exactMatchRequired
   const pending = exactMatch && detail.riskDecision.state === 'PENDING_DUAL_AUTHORITY'
@@ -2321,9 +2326,6 @@ function RiskDecisionForm({
       }
     }
     recordRiskDecision(submission)
-    setRationale('')
-    setControls('')
-    setExpiresAt('')
   }
 
   return (

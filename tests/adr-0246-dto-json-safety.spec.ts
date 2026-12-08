@@ -13,7 +13,7 @@ describe('ADR 0246: Public DTOs are versioned, JSON-safe, and runtime-validated'
         },
         compatibility: {
           targetHarnessVersion: '0.1.2-alpha.1',
-          requiredNodeRange: '^22.19.0 || >=24.0.0',
+          requiredNodeRange: '^22.19.0 || >=24.9.0',
           actualNodeVersion: '22.19.0',
           harnessVerification: 'PENDING_INVARIANT',
         },
@@ -121,7 +121,7 @@ describe('ADR 0246: Public DTOs are versioned, JSON-safe, and runtime-validated'
         },
         compatibility: {
           targetHarnessVersion: '0.1.2-alpha.1',
-          requiredNodeRange: '^22.19.0 || >=24.0.0',
+          requiredNodeRange: '^22.19.0 || >=24.9.0',
           actualNodeVersion: '22.19.0',
           harnessVerification: 'PENDING_INVARIANT',
         },
@@ -209,7 +209,7 @@ describe('ADR 0246: Public DTOs are versioned, JSON-safe, and runtime-validated'
         },
         compatibility: {
           targetHarnessVersion: '0.1.2-alpha.1',
-          requiredNodeRange: '^22.19.0 || >=24.0.0',
+          requiredNodeRange: '^22.19.0 || >=24.9.0',
           actualNodeVersion: '22.19.0',
           harnessVerification: 'PENDING_INVARIANT',
         },

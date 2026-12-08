@@ -176,6 +176,13 @@ interface SecretCandidate {
   readonly secret: string
 }
 
+const ALLOWED_BROKERED_EGRESS_POLICY_PATTERN = /^egress\/host-qualified(?:-v\d+|\/[a-z0-9._-]+)?$/iu
+
+export function egressPolicyAllowsBrokeredEgress(policyId: string): boolean {
+  return policyId !== 'egress/deny-by-default'
+    && ALLOWED_BROKERED_EGRESS_POLICY_PATTERN.test(policyId)
+}
+
 function sameDigest(left: DigestEnvelopeV1, right: DigestEnvelopeV1): boolean {
   return canonicalJson(left) === canonicalJson(right)
 }
@@ -186,6 +193,10 @@ function parseProtectedMaterial(candidate: ProtectedSourceSliceMaterialV1): Prot
   const digest = digestEnvelopeV1Schema.parse(candidate.digest)
   const path = subjectRelativePathSchema.parse(candidate.path)
   const text = z.string().max(1024 * 1024).parse(candidate.text)
+  const textBytes = Buffer.from(text, 'utf8')
+  if (textBytes.byteLength > 1024 * 1024) {
+    throw new TypeError('Protected Source Slice material exceeds the UTF-8 byte limit')
+  }
   if (
     requestDigest.mediaType !== 'application/vnd.dsh.security.source-slice-request+json'
     || subjectDigest.mediaType !== 'application/vnd.dsh.security.subject-manifest+json'
@@ -194,7 +205,7 @@ function parseProtectedMaterial(candidate: ProtectedSourceSliceMaterialV1): Prot
   ) {
     throw new TypeError('Protected Source Slice material has unsupported digest bindings')
   }
-  const observedDigest = binaryDigest('application/octet-stream', Buffer.from(text, 'utf8'))
+  const observedDigest = binaryDigest('application/octet-stream', textBytes)
   if (!sameDigest(digest, observedDigest)) {
     throw new TypeError('Protected Source Slice material digest does not bind its text')
   }
@@ -202,10 +213,15 @@ function parseProtectedMaterial(candidate: ProtectedSourceSliceMaterialV1): Prot
 }
 
 function assignmentCandidates(text: string): SecretCandidate[] {
-  const pattern = /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|credential)\b[ \t]*[:=][ \t]*(?:"([^"\r\n]{4,})"|'([^'\r\n]{4,})'|([^\s,;#]{4,}))/giu
+  const keyPattern =
+    '(?:(?<![A-Za-z0-9_$-])(?:[A-Za-z0-9_$-]{0,64}[_-])?(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?key)?|password|passwd|credential|private[_-]?key)\\b|(?<![A-Za-z0-9_$-])[a-z][A-Za-z0-9]{0,63}(?:ApiKey|AccessToken|AuthToken|Secret|SecretKey|Password|Passwd|Credential|PrivateKey)\\b)'
+  const pattern = new RegExp(
+    `${keyPattern}[ \\t]*[:=][ \\t]*(?:"([^"]{4,})"|'([^']{4,})'|\`([^\`]{4,})\`|([^\\s,;#"'\`]{4,}))`,
+    'giu',
+  )
   const candidates: SecretCandidate[] = []
   for (const match of text.matchAll(pattern)) {
-    const secret = match[1] ?? match[2] ?? match[3]
+    const secret = match[1] ?? match[2] ?? match[3] ?? match[4]
     if (secret === undefined || match.index === undefined) continue
     const secretOffset = match[0].lastIndexOf(secret)
     const startOffset = match.index + secretOffset
@@ -236,17 +252,51 @@ function bearerCandidates(text: string): SecretCandidate[] {
   return candidates
 }
 
+const PRIVATE_KEY_BEGIN_RE = /^-----BEGIN (?:[A-Z0-9 ]{0,48}PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----/u
+const PRIVATE_KEY_END_RE = /^-----END (?:[A-Z0-9 ]{0,48}PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----/u
+
 function privateKeyCandidates(text: string): SecretCandidate[] {
-  const pattern = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gu
-  return [...text.matchAll(pattern)].flatMap(match => {
-    if (match.index === undefined) return []
-    return [{
-      kind: 'PRIVATE_KEY' as const,
-      startOffset: match.index,
-      endOffset: match.index + match[0].length,
-      secret: match[0],
-    }]
-  })
+  const candidates: SecretCandidate[] = []
+  let cursor = 0
+  while (cursor < text.length) {
+    const start = text.indexOf('-----BEGIN ', cursor)
+    if (start === -1) break
+    const headerSlice = text.slice(start, start + 96)
+    const headerMatch = PRIVATE_KEY_BEGIN_RE.exec(headerSlice)
+    if (headerMatch === null) {
+      cursor = start + 11
+      continue
+    }
+    const headerEnd = start + headerMatch[0].length
+    let searchEnd = headerEnd
+    let blockEnd = -1
+    while (searchEnd < text.length) {
+      const endPos = text.indexOf('-----END ', searchEnd)
+      if (endPos === -1) break
+      const footerSlice = text.slice(endPos, endPos + 96)
+      const footerMatch = PRIVATE_KEY_END_RE.exec(footerSlice)
+      if (footerMatch !== null) {
+        blockEnd = endPos + footerMatch[0].length
+        break
+      }
+      searchEnd = endPos + 9
+    }
+    const endOffset = blockEnd === -1 ? text.length : blockEnd
+    candidates.push({
+      kind: 'PRIVATE_KEY',
+      startOffset: start,
+      endOffset,
+      secret: text.slice(start, endOffset),
+    })
+    cursor = endOffset
+  }
+  return candidates
+}
+
+const SECRET_KIND_PRIORITY: Record<ProtectedSourceSliceSecretKindV1, number> = {
+  PRIVATE_KEY: 3,
+  BEARER_TOKEN: 2,
+  ASSIGNMENT_SECRET: 1,
 }
 
 function secretCandidates(text: string): SecretCandidate[] {
@@ -257,16 +307,28 @@ function secretCandidates(text: string): SecretCandidate[] {
   ].sort((left, right) => (
     left.startOffset - right.startOffset
     || right.endOffset - left.endOffset
+    || SECRET_KIND_PRIORITY[right.kind] - SECRET_KIND_PRIORITY[left.kind]
     || left.kind.localeCompare(right.kind)
   ))
-  const nonOverlapping: SecretCandidate[] = []
+  const merged: SecretCandidate[] = []
   for (const candidate of candidates) {
-    if (nonOverlapping.some(existing => (
-      candidate.startOffset < existing.endOffset && candidate.endOffset > existing.startOffset
-    ))) continue
-    nonOverlapping.push(candidate)
+    const previous = merged.at(-1)
+    if (previous !== undefined && candidate.startOffset < previous.endOffset) {
+      const endOffset = Math.max(previous.endOffset, candidate.endOffset)
+      const kind = SECRET_KIND_PRIORITY[candidate.kind] > SECRET_KIND_PRIORITY[previous.kind]
+        ? candidate.kind
+        : previous.kind
+      merged[merged.length - 1] = {
+        kind,
+        startOffset: previous.startOffset,
+        endOffset,
+        secret: text.slice(previous.startOffset, endOffset),
+      }
+      continue
+    }
+    merged.push(candidate)
   }
-  return nonOverlapping
+  return merged
 }
 
 function location(text: string, offset: number): { readonly line: number; readonly column: number } {
@@ -464,9 +526,13 @@ export function parseProtectedSourceSliceRedaction(
     ? 'REDACTED_MATCHES_REVIEW_REQUIRED'
     : 'ADDITIONAL_REVIEW_REQUIRED'
   const expectedText = renderRedactedText(material.text, redaction.redactions)
+  const redactedBytes = Buffer.from(redaction.redactedText, 'utf8')
+  if (redactedBytes.byteLength > 2 * 1024 * 1024) {
+    throw new TypeError('Source Slice redaction exceeds the UTF-8 byte limit')
+  }
   const observedTextDigest = binaryDigest(
     REDACTED_SOURCE_SLICE_MEDIA_TYPE,
-    Buffer.from(redaction.redactedText, 'utf8'),
+    redactedBytes,
   )
   if (
     redaction.decision !== expectedDecision
@@ -495,12 +561,13 @@ export function deriveProtectedSourceSliceEgressDisposition(
   readonly reasonCodes: readonly ProtectedSourceSliceEgressReasonV1[]
 } {
   const reasons: ProtectedSourceSliceEgressReasonV1[] = []
-  if (policyId === 'egress/deny-by-default') reasons.push('POLICY_DENIES_EGRESS')
+  const allowedByPolicy = egressPolicyAllowsBrokeredEgress(policyId)
+  if (!allowedByPolicy) reasons.push('POLICY_DENIES_EGRESS')
   if (observedRedactedBytes > requestedContextBytes) {
     reasons.push('REDACTED_BYTE_BUDGET_EXCEEDED')
   }
   if (secretReviewDecision === 'SECRET_FOUND') reasons.push('RESIDUAL_SECRET_DETECTED')
-  if (policyId !== 'egress/deny-by-default') {
+  if (allowedByPolicy) {
     if (secretReviewDecision !== 'CLEAR' && secretReviewDecision !== 'SECRET_FOUND') {
       reasons.push('SECRET_REVIEW_INCOMPLETE')
     }

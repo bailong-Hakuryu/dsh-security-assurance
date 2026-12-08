@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import Schema from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import SecurityAssuranceWorkbenchRemote, {
   type AuthenticatedWorkbenchOperatorV1,
@@ -52,7 +53,7 @@ export interface LocalWorkbenchAuthorityOptions {
 }
 
 const DEFAULT_CONTEXT_TTL_MS = 8 * 60 * 60 * 1000
-const DEFAULT_CONTEXT_CAPACITY = 32
+const DEFAULT_CONTEXT_CAPACITY = 256
 
 /**
  * In-memory issuer and resolver of opaque, expiring, capacity-bounded
@@ -98,10 +99,17 @@ export class LocalWorkbenchAuthority implements WorkbenchAuthorityContextResolve
       this.contexts.delete(contextId)
       return undefined
     }
+    // LRU touch so active browser tabs are not evicted ahead of idle contexts.
+    this.contexts.delete(contextId)
+    this.contexts.set(contextId, expiresAt)
     return Object.freeze({
       principalId: LOCAL_WORKBENCH_PRINCIPAL_ID,
       permissions: Object.freeze([...LOCAL_WORKBENCH_PERMISSIONS]),
     })
+  }
+
+  revoke(contextId: string): void {
+    this.contexts.delete(contextId)
   }
 
   revokeAll(): void {
@@ -145,6 +153,11 @@ export interface Config {
   readonly contextTtlMinutes?: number | undefined
 }
 
+/** Harness/Cordis Schemastery configuration schema for Loader validation. */
+export const Config: Schema<Config> = Schema.object({
+  contextTtlMinutes: Schema.number().min(1).max(1440),
+}) as unknown as Schema<Config>
+
 const configSchema: z.ZodType<Config> = z.strictObject({
   contextTtlMinutes: z.number().int().min(1).max(1440).optional(),
 })
@@ -163,4 +176,4 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.plugin(SecurityAssuranceWorkbenchRemote, authority)
 }
 
-export default { name, inject, apply }
+export default { name, inject, Config, apply }

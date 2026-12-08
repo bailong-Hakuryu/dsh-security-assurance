@@ -186,6 +186,9 @@ interface DetectedViolation {
 type NpmPublishSurfaceDiagnostic =
   | 'NPM_PACKAGE_MANIFEST_INVALID_JSON'
   | 'NPM_PUBLISH_SURFACE_INVALID_SHAPE'
+  | 'NPM_PUBLISH_SURFACE_CANDIDATE_LIMIT'
+
+const MAX_CANDIDATES = 29
 
 function analyzerIdentity() {
   return {
@@ -287,98 +290,204 @@ function collectExportTargets(value: unknown, locator: string, output: EntryPoin
   ))
 }
 
-function parseManifest(text: string): ParsedManifest | undefined {
-  if (hasDuplicateJsonKey(text)) return undefined
+function parseManifest(text: string): {
+  readonly ok: true
+  readonly manifest: ParsedManifest
+} | {
+  readonly ok: false
+  readonly diagnostic: 'NPM_PACKAGE_MANIFEST_INVALID_JSON' | 'NPM_PUBLISH_SURFACE_INVALID_SHAPE'
+} {
+  if (hasDuplicateJsonKey(text)) {
+    return { ok: false, diagnostic: 'NPM_PACKAGE_MANIFEST_INVALID_JSON' }
+  }
   let value: unknown
   try {
     value = JSON.parse(text)
   } catch {
-    return undefined
+    return { ok: false, diagnostic: 'NPM_PACKAGE_MANIFEST_INVALID_JSON' }
   }
   const manifest = record(value)
-  if (manifest === undefined) return undefined
+  if (manifest === undefined) {
+    return { ok: false, diagnostic: 'NPM_PUBLISH_SURFACE_INVALID_SHAPE' }
+  }
   const name = manifest.name
   const version = manifest.version
   const privateState = manifest.private === true ? 'PRIVATE' : 'PUBLIC'
-  if (manifest.private !== undefined && typeof manifest.private !== 'boolean') return undefined
+  if (manifest.private !== undefined && typeof manifest.private !== 'boolean') {
+    return { ok: false, diagnostic: 'NPM_PUBLISH_SURFACE_INVALID_SHAPE' }
+  }
 
   const publishConfig = manifest.publishConfig === undefined ? undefined : record(manifest.publishConfig)
-  if (manifest.publishConfig !== undefined && publishConfig === undefined) return undefined
+  if (manifest.publishConfig !== undefined && publishConfig === undefined) {
+    return { ok: false, diagnostic: 'NPM_PUBLISH_SURFACE_INVALID_SHAPE' }
+  }
   const access = publishConfig?.access
-  if (access !== undefined && access !== 'public' && access !== 'restricted') return undefined
+  if (access !== undefined && access !== 'public' && access !== 'restricted') {
+    return { ok: false, diagnostic: 'NPM_PUBLISH_SURFACE_INVALID_SHAPE' }
+  }
 
   const filesValue = manifest.files
   if (filesValue !== undefined && (!Array.isArray(filesValue) || filesValue.some(item => typeof item !== 'string'))) {
-    return undefined
+    return { ok: false, diagnostic: 'NPM_PUBLISH_SURFACE_INVALID_SHAPE' }
   }
   const files = filesValue === undefined ? [] : filesValue as string[]
   const entryPoints: EntryPoint[] = []
-  const main = manifest.main
-  const types = manifest.types
-  if (main !== undefined) {
-    if (typeof main !== 'string') return undefined
-    const target = targetPath(main)
-    if (target === undefined) return undefined
-    entryPoints.push({ kind: 'MAIN', target, locator: '/main' })
-  }
-  if (types !== undefined) {
-    if (typeof types !== 'string') return undefined
-    const target = targetPath(types)
-    if (target === undefined) return undefined
-    entryPoints.push({ kind: 'TYPES', target, locator: '/types' })
-  }
-  if (manifest.exports !== undefined && !collectExportTargets(manifest.exports, '/exports', entryPoints)) return undefined
-  const bin = manifest.bin
-  if (bin !== undefined) {
-    if (typeof bin === 'string') {
-      const target = targetPath(bin)
-      if (target === undefined) return undefined
-      entryPoints.push({ kind: 'BIN', target, locator: '/bin' })
-    } else {
-      const binObject = record(bin)
-      if (binObject === undefined) return undefined
-      for (const [nameKey, target] of Object.entries(binObject)) {
-        if (typeof target !== 'string') return undefined
-        const targetPathValue = targetPath(target)
-        if (targetPathValue === undefined) return undefined
-        entryPoints.push({
-          kind: 'BIN',
-          target: targetPathValue,
-          locator: `/bin/${pointerSegment(nameKey)}`,
-        })
+  const collectContainerEntryPoints = (container: JsonRecord, prefix: string): boolean => {
+    const main = container.main
+    const types = container.types
+    if (main !== undefined) {
+      if (typeof main !== 'string') return false
+      const target = targetPath(main)
+      if (target === undefined) return false
+      entryPoints.push({ kind: 'MAIN', target, locator: `${prefix}/main` })
+    }
+    if (types !== undefined) {
+      if (typeof types !== 'string') return false
+      const target = targetPath(types)
+      if (target === undefined) return false
+      entryPoints.push({ kind: 'TYPES', target, locator: `${prefix}/types` })
+    }
+    if (
+      container.exports !== undefined
+      && !collectExportTargets(container.exports, `${prefix}/exports`, entryPoints)
+    ) return false
+    const bin = container.bin
+    if (bin !== undefined) {
+      if (typeof bin === 'string') {
+        const target = targetPath(bin)
+        if (target === undefined) return false
+        entryPoints.push({ kind: 'BIN', target, locator: `${prefix}/bin` })
+      } else {
+        const binObject = record(bin)
+        if (binObject === undefined) return false
+        for (const [nameKey, target] of Object.entries(binObject)) {
+          if (typeof target !== 'string') return false
+          const targetPathValue = targetPath(target)
+          if (targetPathValue === undefined) return false
+          entryPoints.push({
+            kind: 'BIN',
+            target: targetPathValue,
+            locator: `${prefix}/bin/${pointerSegment(nameKey)}`,
+          })
+        }
       }
     }
+    return true
+  }
+  if (!collectContainerEntryPoints(manifest, '')) {
+    return { ok: false, diagnostic: 'NPM_PUBLISH_SURFACE_INVALID_SHAPE' }
+  }
+  if (publishConfig !== undefined && !collectContainerEntryPoints(publishConfig, '/publishConfig')) {
+    return { ok: false, diagnostic: 'NPM_PUBLISH_SURFACE_INVALID_SHAPE' }
   }
   return {
-    privateState,
-    packageNameState: typeof name === 'string' && name.length > 0 ? 'PRESENT' : 'MISSING',
-    packageVersionState: typeof version === 'string' && STRICT_SEMVER.test(version)
-      ? 'PRESENT'
-      : 'MISSING',
-    publishAccess: access === 'public' ? 'PUBLIC' : access === 'restricted' ? 'RESTRICTED' : 'DEFAULT',
-    files,
-    entryPoints,
+    ok: true,
+    manifest: {
+      privateState,
+      packageNameState: typeof name === 'string' && name.length > 0 ? 'PRESENT' : 'MISSING',
+      packageVersionState: typeof version === 'string' && STRICT_SEMVER.test(version)
+        ? 'PRESENT'
+        : 'MISSING',
+      publishAccess: access === 'public' ? 'PUBLIC' : access === 'restricted' ? 'RESTRICTED' : 'DEFAULT',
+      files,
+      entryPoints,
+    },
   }
 }
 
-function patternMatches(pattern: string, target: string): boolean {
-  const normalized = pattern.replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/$/u, '')
-  if (normalized.length === 0 || normalized === '.' || normalized === '*' || normalized === '**') return false
-  if (normalized === target || target.startsWith(`${normalized}/`)) return true
-  const segments = normalized.split('/')
-  let expression = ''
-  segments.forEach((segment, index) => {
-    if (index > 0 && segments[index - 1] !== '**') expression += '/'
-    if (segment === '**') {
-      expression += '(?:[^/]+/)*'
-      return
+/** Linear-time wildcard match for a single path segment (supports `*` and `?` with no backtracking blowup). */
+function segmentMatches(pattern: string, text: string): boolean {
+  let p = 0
+  let t = 0
+  let starIdx = -1
+  let matchIdx = 0
+  while (t < text.length) {
+    if (p < pattern.length && (pattern[p] === '?' || pattern[p] === text[t])) {
+      p += 1
+      t += 1
+    } else if (p < pattern.length && pattern[p] === '*') {
+      starIdx = p
+      matchIdx = t
+      p += 1
+    } else if (starIdx !== -1) {
+      p = starIdx + 1
+      matchIdx += 1
+      t = matchIdx
+    } else {
+      return false
     }
-    expression += segment
-      .replace(/[.+^${}()|[\]\\]/gu, '\\$&')
-      .replaceAll('*', '[^/]*')
-      .replaceAll('?', '[^/]')
-  })
-  return new RegExp(`^${expression}$`, 'u').test(target)
+  }
+  while (p < pattern.length && pattern[p] === '*') p += 1
+  return p === pattern.length
+}
+
+/** Linear-time segment glob match (supports `**` matching 0 or more segments, `*`, and `?`). */
+function globSegmentsMatch(patternSegments: readonly string[], targetSegments: readonly string[]): boolean {
+  let p = 0
+  let t = 0
+  let globstarIdx = -1
+  let matchIdx = 0
+  while (t < targetSegments.length) {
+    if (p < patternSegments.length && patternSegments[p] === '**') {
+      globstarIdx = p
+      matchIdx = t
+      p += 1
+    } else if (p < patternSegments.length && segmentMatches(patternSegments[p]!, targetSegments[t]!)) {
+      p += 1
+      t += 1
+    } else if (globstarIdx !== -1) {
+      p = globstarIdx + 1
+      matchIdx += 1
+      t = matchIdx
+    } else {
+      return false
+    }
+  }
+  while (p < patternSegments.length && patternSegments[p] === '**') p += 1
+  return p === patternSegments.length
+}
+
+function normalizeFilePattern(raw: string): string {
+  return raw.replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/+$/u, '')
+}
+
+function isBroadFilePattern(raw: string): boolean {
+  if (raw.startsWith('!')) return false
+  if (raw.startsWith('/') || raw.startsWith('\\')) return true
+  const normalized = normalizeFilePattern(raw)
+  if (normalized.length === 0 || normalized === '.') return true
+  const segments = normalized.split('/')
+  if (segments.some(segment => segment === '..' || segment.length === 0)) return true
+  return segments.every(segment => segment === '*' || segment === '**')
+}
+
+function positivePatternMatches(pattern: string, target: string): boolean {
+  const normalized = normalizeFilePattern(pattern)
+  if (normalized.length === 0 || normalized === '.') return false
+  if (normalized === target || target.startsWith(`${normalized}/`)) return true
+  const patternSegments = normalized.split('/')
+  const targetSegments = target.split('/')
+  if (globSegmentsMatch(patternSegments, targetSegments)) return true
+  // A pattern ending with `/**` also covers directories and nested descendants.
+  return patternSegments.at(-1) !== '**'
+    && globSegmentsMatch([...patternSegments, '**'], targetSegments)
+}
+
+function filesAllowlistIncludes(files: readonly string[], target: string): boolean {
+  // npm always includes package.json regardless of the `files` allowlist.
+  if (target === 'package.json') return true
+  let included = false
+  for (const raw of files) {
+    if (raw.startsWith('!')) {
+      const negated = raw.slice(1)
+      if (negated.length > 0 && positivePatternMatches(negated, target)) {
+        included = false
+      }
+    } else if (positivePatternMatches(raw, target)) {
+      included = true
+    }
+  }
+  return included
 }
 
 function buildCandidate(
@@ -420,13 +529,12 @@ export function analyzeNpmPublishSurface(input: {
   const diagnostics = new Set<NpmPublishSurfaceDiagnostic>()
   const violations: DetectedViolation[] = []
   const evidenceArtifactId = 'npm-publish-surface-analysis'
-  const manifest = manifestSlice === undefined ? undefined : parseManifest(manifestSlice.text)
+  const parsedResult = manifestSlice === undefined ? undefined : parseManifest(manifestSlice.text)
+  const manifest = parsedResult?.ok === true ? parsedResult.manifest : undefined
   let incomplete = false
 
-  if (manifestSlice !== undefined && manifest === undefined) {
-    diagnostics.add(hasDuplicateJsonKey(manifestSlice.text)
-      ? 'NPM_PACKAGE_MANIFEST_INVALID_JSON'
-      : 'NPM_PUBLISH_SURFACE_INVALID_SHAPE')
+  if (parsedResult !== undefined && !parsedResult.ok) {
+    diagnostics.add(parsedResult.diagnostic)
     incomplete = true
   }
   if (manifest !== undefined && manifestSlice !== undefined) {
@@ -435,7 +543,14 @@ export function analyzeNpmPublishSurface(input: {
       severity: Severity,
       locator: string,
       securityClaim: string,
-    ) => violations.push({ ruleId, severity, sourceSlice: manifestSlice, locator, securityClaim })
+    ) => {
+      if (violations.length >= MAX_CANDIDATES) {
+        diagnostics.add('NPM_PUBLISH_SURFACE_CANDIDATE_LIMIT')
+        incomplete = true
+        return
+      }
+      violations.push({ ruleId, severity, sourceSlice: manifestSlice, locator, securityClaim })
+    }
     if (manifest.privateState === 'PRIVATE') {
       add('NPM_PACKAGE_PRIVATE', 'HIGH', '/private', 'The package manifest is private and cannot provide the declared public npm release surface.')
     }
@@ -448,14 +563,14 @@ export function analyzeNpmPublishSurface(input: {
     if (manifest.publishAccess !== 'PUBLIC') {
       add('NPM_PUBLISH_ACCESS_NOT_PUBLIC', 'MEDIUM', '/publishConfig/access', 'The package manifest does not explicitly declare public npm access.')
     }
-    const broadFiles = manifest.files.some(pattern => pattern === '*' || pattern === '**' || pattern === '.' || pattern === './' || pattern.startsWith('/'))
+    const broadFiles = manifest.files.some(isBroadFilePattern)
     if (manifest.files.length === 0) {
       add('NPM_PUBLISH_FILES_NOT_EXPLICIT', 'HIGH', '/files', 'The package manifest does not declare an explicit npm publish files allowlist.')
     } else if (broadFiles) {
       add('NPM_PUBLISH_FILES_BROAD', 'HIGH', '/files', 'The npm publish files allowlist contains a broad or non-portable pattern.')
     }
     for (const entryPoint of broadFiles ? [] : manifest.entryPoints) {
-      if (manifest.files.length > 0 && manifest.files.some(pattern => patternMatches(pattern, entryPoint.target))) continue
+      if (manifest.files.length > 0 && filesAllowlistIncludes(manifest.files, entryPoint.target)) continue
       const ruleId = entryPoint.kind === 'EXPORT'
         ? 'NPM_EXPORT_TARGET_NOT_INCLUDED'
         : entryPoint.kind === 'MAIN'
@@ -489,10 +604,13 @@ export function analyzeNpmPublishSurface(input: {
           packageNameState: manifest?.packageNameState ?? 'MISSING',
           packageVersionState: manifest?.packageVersionState ?? 'MISSING',
           publishAccess: manifest?.publishAccess ?? 'DEFAULT',
-          filesPatternCount: manifest?.files.length ?? 0,
+          filesPatternCount: Math.min(manifest?.files.length ?? 0, 256),
           filesPatternState: manifest === undefined || manifest.files.length === 0 ? 'MISSING' : 'EXPLICIT',
-          exportTargetCount: manifest?.entryPoints.filter(entry => entry.kind === 'EXPORT').length ?? 0,
-          referencedTargetCount: manifest?.entryPoints.length ?? 0,
+          exportTargetCount: Math.min(
+            manifest?.entryPoints.filter(entry => entry.kind === 'EXPORT').length ?? 0,
+            256,
+          ),
+          referencedTargetCount: Math.min(manifest?.entryPoints.length ?? 0, 256),
         },
     entries,
   })

@@ -34,20 +34,25 @@ export function controlPlaneOperationIdempotencyKey(
 export function controlPlaneOperationIdempotencyKey(
   operation: 'resume' | 'cancel',
   context: ControlPlaneProviderContext,
+  expectedAssessmentRevision?: number,
 ): string
 export function controlPlaneOperationIdempotencyKey(
   operation: 'start' | 'resume' | 'cancel',
   context: ControlPlaneProviderContext,
-  repositoryId?: RepositoryId,
+  repositoryIdOrRevision?: RepositoryId | number,
 ): string {
-  if (operation === 'start' && repositoryId === undefined) {
+  if (operation === 'start' && typeof repositoryIdOrRevision !== 'string') {
     throw new TypeError('control-plane start identity requires a Repository binding')
   }
+  const repositoryId = typeof repositoryIdOrRevision === 'string' ? repositoryIdOrRevision : undefined
+  const revisionSuffix = typeof repositoryIdOrRevision === 'number'
+    ? `\0r${repositoryIdOrRevision}`
+    : ''
   const prefix = operation === 'start'
     ? `start\0${repositoryId as string}\0`
     : `${operation}\0`
   const digest = createHash('sha256')
-    .update(`${prefix}${context.invocationId}\0${context.missionId}\0${context.attempt}`)
+    .update(`${prefix}${context.invocationId}\0${context.missionId}\0${context.attempt}${revisionSuffix}`)
     .digest('hex')
   return operation === 'start'
     ? `control-plane-${digest}`
@@ -112,7 +117,7 @@ export type ControlPlaneProviderOperationOutcome =
   | ControlPlaneAssessmentOperationOutcome
   | ControlPlaneCancellationOperationOutcome
 
-export const EXECUTE_CONTROL_PLANE_PROVIDER_OPERATION = Symbol.for(
+export const EXECUTE_CONTROL_PLANE_PROVIDER_OPERATION = Symbol(
   'dsh-security-assurance/internal/execute-control-plane-provider-operation/v1',
 )
 

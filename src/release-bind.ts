@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
-import { lstat } from 'node:fs/promises'
-import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, relative, resolve } from 'node:path'
 
 import { isDirectCliInvocation } from './internal/cli-entry.ts'
@@ -9,6 +8,7 @@ import {
   ReleaseFileBoundaryError,
   digestRawFile,
   inspectCleanSourceRevision,
+  publishExclusiveFile,
   releaseFileFailure,
 } from './internal/release-file-verification.ts'
 import {
@@ -150,13 +150,14 @@ async function writeBindings(outputPath: string, bindings: ReleaseFileBindingsV1
   await mkdir(parent, { recursive: true })
   const staging = await mkdtemp(resolve(parent, `.${basename(outputPath)}-`))
   const stagedFile = resolve(staging, basename(outputPath))
+  const content = serialized(bindings)
   try {
-    await writeFile(stagedFile, serialized(bindings), {
+    await writeFile(stagedFile, content, {
       encoding: 'utf8',
       flag: 'wx',
       mode: 0o600,
     })
-    await link(stagedFile, outputPath)
+    await publishExclusiveFile(stagedFile, outputPath, content)
   } catch {
     return releaseFileFailure(
       'OUTPUT_WRITE_FAILED',

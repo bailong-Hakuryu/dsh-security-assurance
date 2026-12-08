@@ -4,10 +4,8 @@ import {
   lstat,
   mkdir,
   mkdtemp,
-  readFile,
   rename,
   rm,
-  stat,
   writeFile,
 } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'node:path'
@@ -20,6 +18,7 @@ import {
   ReleaseFileBoundaryError,
   digestRawFile,
   inspectCleanSourceRevision,
+  readBoundedRegularUtf8File,
   releaseFileFailure,
   sameDigest,
 } from './internal/release-file-verification.ts'
@@ -84,11 +83,7 @@ function parseArguments(args: readonly string[]): CliArguments {
 async function parseInput(inputPath: string): Promise<ReleaseQualificationInputV1> {
   let bytes: string
   try {
-    const inputStat = await stat(inputPath)
-    if (!inputStat.isFile() || inputStat.size > maximumInputBytes) {
-      return invalid('INVALID_INPUT', 'Release qualification input is invalid.')
-    }
-    bytes = await readFile(inputPath, 'utf8')
+    bytes = await readBoundedRegularUtf8File(inputPath, maximumInputBytes)
   } catch {
     return invalid('INVALID_INPUT', 'Release qualification input is invalid.')
   }
@@ -108,11 +103,7 @@ async function parseInput(inputPath: string): Promise<ReleaseQualificationInputV
 async function parseBindings(bindingPath: string): Promise<ReleaseFileBindingsV1> {
   let bytes: string
   try {
-    const bindingStat = await stat(bindingPath)
-    if (!bindingStat.isFile() || bindingStat.size > maximumInputBytes) {
-      return invalid('INVALID_FILE_BINDINGS', 'Release file bindings are invalid.')
-    }
-    bytes = await readFile(bindingPath, 'utf8')
+    bytes = await readBoundedRegularUtf8File(bindingPath, maximumInputBytes)
   } catch {
     return invalid('INVALID_FILE_BINDINGS', 'Release file bindings are invalid.')
   }
@@ -255,9 +246,15 @@ async function writePortfolio(
         { encoding: 'utf8', flag: 'wx', mode: 0o600 },
       ),
     ])
+    await assertOutputAbsent(outputPath)
     await rename(staging, outputPath)
     committed = true
-  } catch {
+  } catch (error) {
+    if (error instanceof ReleaseFileBoundaryError) throw error
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EEXIST' || code === 'ENOTEMPTY') {
+      return invalid('OUTPUT_ALREADY_EXISTS', 'Release qualification output already exists.')
+    }
     return invalid('OUTPUT_WRITE_FAILED', 'Release qualification output could not be committed.')
   } finally {
     if (!committed) await rm(staging, { recursive: true, force: true })

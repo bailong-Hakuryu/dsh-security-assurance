@@ -87,10 +87,14 @@ function evidenceEnvelope(input: {
 }
 
 async function verifyRegularCanonicalFile(path: string, expected: string): Promise<void> {
+  const preStatus = await lstat(path)
+  if (preStatus.isSymbolicLink() || !preStatus.isFile() || preStatus.size > MAX_EVIDENCE_BYTES) {
+    throw new Error('Evidence object is not a bounded regular file')
+  }
   const handle = await open(path, 'r')
   try {
     const status = await handle.stat()
-    if (!status.isFile() || status.isSymbolicLink() || status.size > MAX_EVIDENCE_BYTES) {
+    if (!status.isFile() || status.size > MAX_EVIDENCE_BYTES) {
       throw new Error('Evidence object is not a bounded regular file')
     }
     const bytes = await readUtf8Bounded(handle, MAX_EVIDENCE_BYTES)

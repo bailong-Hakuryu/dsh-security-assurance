@@ -448,19 +448,19 @@ class AttemptScopedSourceSliceEgressCapability implements AttemptScopedSourceSli
         { once: true },
       )
     })
+    void abortRace.catch(() => {})
     let rawResponse: unknown
     try {
       if (controller.signal.aborted) {
         const completedAt = z.iso.datetime({ offset: true }).parse(this.#now())
         return failedResult(request, startedAt, completedAt, 'INVOCATION_ABORTED')
       }
-      rawResponse = await Promise.race([
-        this.#broker.invoke(request, {
-          signal: controller.signal,
-          deadlineAt: request.deadlineAt,
-        }),
-        abortRace,
-      ])
+      const brokerPromise = Promise.resolve(this.#broker.invoke(request, {
+        signal: controller.signal,
+        deadlineAt: request.deadlineAt,
+      }))
+      void brokerPromise.catch(() => {})
+      rawResponse = await Promise.race([brokerPromise, abortRace])
     } catch {
       const completedAt = z.iso.datetime({ offset: true }).parse(this.#now())
       return failedResult(
@@ -479,6 +479,17 @@ class AttemptScopedSourceSliceEgressCapability implements AttemptScopedSourceSli
       if (this.#activeController === controller) this.#activeController = null
     }
     const completedAt = z.iso.datetime({ offset: true }).parse(this.#now())
+    if (this.#settled) {
+      return failedResult(request, startedAt, completedAt, 'ATTEMPT_SETTLED')
+    }
+    if (controller.signal.aborted) {
+      return failedResult(
+        request,
+        startedAt,
+        completedAt,
+        options.signal?.aborted === true ? 'INVOCATION_ABORTED' : 'ATTEMPT_DEADLINE_EXCEEDED',
+      )
+    }
     const parsedResponse = brokerResponseV1Schema.safeParse(rawResponse)
     if (!parsedResponse.success) {
       return failedResult(request, startedAt, completedAt, 'BROKER_RESPONSE_INVALID')

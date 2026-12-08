@@ -381,19 +381,30 @@ function validateSourceSlices(
 ): ReadonlyMap<string, RoleCandidateSourceSliceV1> {
   const byPath = new Map<string, RoleCandidateSourceSliceV1>()
   const usedContextArtifacts = new Set<string>()
-  const grantedContextArtifacts = new Set(
-    contextGrant.subject.sourceSlices.map(reference => reference.artifactId),
+  const grantedContextArtifacts = new Map(
+    contextGrant.subject.sourceSlices.map(reference => [reference.artifactId, reference] as const),
   )
   let aggregateBytes = 0
   for (const slice of sourceSlices) {
     const bytes = Buffer.from(slice.text, 'utf8')
     aggregateBytes += bytes.byteLength
+    const grantedReference = grantedContextArtifacts.get(slice.contextArtifactId)
+    const grantedDigestMatches = grantedReference !== undefined && (
+      same(grantedReference.digest, slice.digest)
+      || same(
+        grantedReference.digest,
+        structuredDigest('application/vnd.dsh.security.source-slice+json', {
+          path: slice.path,
+          digest: slice.digest,
+        }),
+      )
+    )
     if (
       aggregateBytes > MAX_SOURCE_SLICE_BYTES
       || aggregateBytes > contextGrant.budget.contextBytes.granted
       || !same(slice.subjectDigest, subjectDigest)
       || !same(binaryDigest(slice.digest.mediaType, bytes), slice.digest)
-      || !grantedContextArtifacts.has(slice.contextArtifactId)
+      || !grantedDigestMatches
       || usedContextArtifacts.has(slice.contextArtifactId)
       || byPath.has(slice.path)
     ) {
@@ -586,8 +597,8 @@ const roleCandidateAdmissionBatchCoreV1Shape = {
   contributionId: contributionIdSchema,
   contributionDigest: roleContributionDigestSchema,
   contributionAdmissionLinkDigest: contributionAdmissionLinkDigestSchema,
-  candidateCount: z.number().int().nonnegative().max(128),
-  admissions: z.array(roleCandidateAdmissionV1Schema).max(128),
+  candidateCount: z.number().int().nonnegative().max(256),
+  admissions: z.array(roleCandidateAdmissionV1Schema).max(256),
   committedAt: z.iso.datetime({ offset: true }),
 } as const
 

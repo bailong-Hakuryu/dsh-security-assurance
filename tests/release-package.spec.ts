@@ -16,6 +16,7 @@ const packageJson = JSON.parse(
   exports?: Record<string, unknown>
   dependencies?: Record<string, string>
   peerDependencies?: Record<string, string>
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>
 }
 const ciWorkflow = readFileSync(
   new URL('../.github/workflows/ci.yml', import.meta.url),
@@ -34,8 +35,10 @@ const implementationSpecification = readFileSync(
 
 describe('v0.1 release candidate package', () => {
   it('binds runtime and package identity to the candidate version', () => {
-    expect(packageJson.version).toBe('0.1.0-rc.17')
-    expect(packageJson.peerDependencies?.['dsh-engineering-control-plane']).toBe('0.2.2')
+    expect(packageJson.version).toBe('0.1.0-rc.18')
+    expect(packageJson.peerDependencies?.['dsh-engineering-control-plane']).toBe('^0.2.2 || ^0.3.0')
+    expect(packageJson.peerDependenciesMeta?.['dsh-engineering-control-plane']?.optional).toBe(true)
+    expect(packageJson.peerDependencies?.['@deepseek-ai/dsh-invariants']).toBeUndefined()
     expect(SECURITY_ASSURANCE_PRODUCT_VERSION).toBe(packageJson.version)
   })
 
@@ -51,8 +54,8 @@ describe('v0.1 release candidate package', () => {
     expect(implementationSpecification).toContain(
       `The qualified candidate uses \`${version}\``,
     )
-    expect(readme).toContain('/dsh-engineering-control-plane/releases/tag/v0.2.2')
-    expect(readme).toContain('dsh-engineering-control-plane-0.2.2.tgz')
+    expect(readme).toContain('/dsh-engineering-control-plane/releases/tag/v0.3.0')
+    expect(readme).toContain('dsh-engineering-control-plane-0.3.0.tgz')
   })
 
   it('is explicitly publishable under the reviewed license', () => {
@@ -132,14 +135,9 @@ describe('v0.1 release candidate package', () => {
       'lib/release-qualification.js',
       'lib/release-promotion.js',
       'lib/release-handoff.js',
-      'lib/types/release-file-bindings.d.ts',
-      'lib/types/release-file-bindings.d.ts.map',
-      'lib/types/release-proof.d.ts',
-      'lib/types/release-proof.d.ts.map',
-      'lib/types/release-qualification.d.ts',
-      'lib/types/release-qualification.d.ts.map',
-      'lib/types/release-promotion.d.ts',
-      'lib/types/release-promotion.d.ts.map',
+      'lib/chunks/*.js',
+      'lib/types/**/*.d.ts',
+      'lib/types/**/*.d.ts.map',
     ]))
   })
 

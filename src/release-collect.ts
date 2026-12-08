@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto'
-import { link, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, relative, resolve } from 'node:path'
 
 import type { DigestEnvelopeV1 } from './digest-envelope.ts'
 import { isDirectCliInvocation } from './internal/cli-entry.ts'
 import {
+  publishExclusiveFile,
   ReleaseFileBoundaryError,
   releaseFileFailure,
   sameDigest,
@@ -215,13 +216,14 @@ async function writeIndex(outputPath: string, index: ReleaseProofIndexV1): Promi
   await mkdir(parent, { recursive: true })
   const staging = await mkdtemp(resolve(parent, `.${basename(outputPath)}-`))
   const stagedFile = resolve(staging, basename(outputPath))
+  const content = serialized(index)
   try {
-    await writeFile(stagedFile, serialized(index), {
+    await writeFile(stagedFile, content, {
       encoding: 'utf8',
       flag: 'wx',
       mode: 0o600,
     })
-    await link(stagedFile, outputPath)
+    await publishExclusiveFile(stagedFile, outputPath, content)
   } catch {
     return releaseFileFailure('OUTPUT_WRITE_FAILED', 'Release proof index could not be committed.')
   } finally {

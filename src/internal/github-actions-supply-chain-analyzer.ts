@@ -185,7 +185,26 @@ const MAX_WORKFLOW_SLICES = 256
 // resulting Assessment still seals fail-closed instead of becoming BLOCKED.
 const MAX_CANDIDATES = 29
 const FULL_COMMIT_SHA = /^[0-9a-f]{40}$/iu
-const CONTAINER_DIGEST = /^docker:\/\/[^\s@]+@sha256:[0-9a-f]{64}$/iu
+const IMAGE_DIGEST_REF = /^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$/iu
+const CONTAINER_DIGEST = /^docker:\/\/[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$/iu
+const COMPOSITE_ACTION_PATH = /^\.github\/actions\/.+\/action\.ya?ml$/iu
+
+function imageDigestIsPinned(image: string): boolean {
+  return !image.includes('${{') && !image.includes('..') && IMAGE_DIGEST_REF.test(image)
+}
+
+function containerViolation(locator: string, image: string): DetectedViolation | undefined {
+  if (imageDigestIsPinned(image)) return undefined
+  return {
+    ruleId: 'CONTAINER_REFERENCE_NOT_DIGEST_PINNED',
+    severity: 'HIGH',
+    locator,
+    weaknessId: GITHUB_ACTIONS_REFERENCE_WEAKNESS_ID,
+    secondaryWeaknessId: 'cwe/829',
+    controlId: GITHUB_ACTIONS_REFERENCE_CONTROL_ID,
+    securityClaim: 'A workflow container or service image is not pinned to an immutable SHA-256 image digest.',
+  }
+}
 
 function analyzerIdentity(): {
   readonly analyzerId: typeof GITHUB_ACTIONS_ANALYZER_ID
@@ -295,9 +314,37 @@ function permissionViolations(workflow: JsonRecord): readonly DetectedViolation[
 }
 
 function referenceViolation(locator: string, uses: string): DetectedViolation | undefined {
-  if (uses.startsWith('./')) return undefined
+  if (uses.includes('${{')) {
+    const isDocker = uses.startsWith('docker://')
+    return {
+      ruleId: isDocker ? 'CONTAINER_REFERENCE_NOT_DIGEST_PINNED' : 'ACTION_REFERENCE_NOT_COMMIT_PINNED',
+      severity: 'HIGH',
+      locator,
+      weaknessId: GITHUB_ACTIONS_REFERENCE_WEAKNESS_ID,
+      secondaryWeaknessId: 'cwe/829',
+      controlId: GITHUB_ACTIONS_REFERENCE_CONTROL_ID,
+      securityClaim: 'A workflow reference uses dynamic expression interpolation instead of an immutable digest or commit SHA.',
+    }
+  }
+  if (uses.startsWith('./')) {
+    const segments = uses.slice(2).split('/')
+    const validLocal = !uses.includes('\\')
+      && segments.length > 0
+      && segments.every(segment => segment.length > 0 && segment !== '.' && segment !== '..')
+    return validLocal
+      ? undefined
+      : {
+          ruleId: 'ACTION_REFERENCE_NOT_COMMIT_PINNED',
+          severity: 'HIGH',
+          locator,
+          weaknessId: GITHUB_ACTIONS_REFERENCE_WEAKNESS_ID,
+          secondaryWeaknessId: 'cwe/829',
+          controlId: GITHUB_ACTIONS_REFERENCE_CONTROL_ID,
+          securityClaim: 'A local GitHub Action reference escapes the repository boundary or is malformed.',
+        }
+  }
   if (uses.startsWith('docker://')) {
-    return CONTAINER_DIGEST.test(uses)
+    return !uses.includes('..') && CONTAINER_DIGEST.test(uses)
       ? undefined
       : {
           ruleId: 'CONTAINER_REFERENCE_NOT_DIGEST_PINNED',
@@ -326,6 +373,44 @@ function referenceViolation(locator: string, uses: string): DetectedViolation | 
       }
 }
 
+function compositeActionViolations(action: JsonRecord): {
+  readonly violations: readonly DetectedViolation[]
+  readonly invalidShape: boolean
+} {
+  const runs = record(action.runs)
+  if (runs === undefined) return { violations: [], invalidShape: true }
+  const violations: DetectedViolation[] = []
+  let invalidShape = false
+  if (runs.using === 'docker') {
+    if (typeof runs.image !== 'string') invalidShape = true
+    else if (runs.image.startsWith('docker://')) {
+      const violation = referenceViolation('/runs/image', runs.image)
+      if (violation !== undefined) violations.push(violation)
+    } else if (!runs.image.startsWith('./') && runs.image !== 'Dockerfile') {
+      const violation = containerViolation('/runs/image', runs.image)
+      if (violation !== undefined) violations.push(violation)
+    }
+    return { violations, invalidShape }
+  }
+  if (runs.using !== 'composite') return { violations, invalidShape }
+  if (!Array.isArray(runs.steps)) return { violations: [], invalidShape: true }
+  for (const [index, stepValue] of runs.steps.entries()) {
+    const step = record(stepValue)
+    if (step === undefined) {
+      invalidShape = true
+      continue
+    }
+    if (!Object.hasOwn(step, 'uses')) continue
+    if (typeof step.uses !== 'string') {
+      invalidShape = true
+      continue
+    }
+    const violation = referenceViolation(`/runs/steps/${index}/uses`, step.uses)
+    if (violation !== undefined) violations.push(violation)
+  }
+  return { violations, invalidShape }
+}
+
 function referenceViolations(workflow: JsonRecord): {
   readonly violations: readonly DetectedViolation[]
   readonly invalidShape: boolean
@@ -348,6 +433,42 @@ function referenceViolations(workflow: JsonRecord): {
         const locator = `/jobs/${pointerSegment(jobId)}/uses`
         const violation = referenceViolation(locator, job.uses)
         if (violation !== undefined) violations.push(violation)
+      }
+    }
+    if (Object.hasOwn(job, 'container') && job.container !== undefined && job.container !== null) {
+      if (typeof job.container === 'string') {
+        const violation = containerViolation(`/jobs/${pointerSegment(jobId)}/container`, job.container)
+        if (violation !== undefined) violations.push(violation)
+      } else {
+        const containerObj = record(job.container)
+        if (containerObj === undefined || typeof containerObj.image !== 'string') {
+          invalidShape = true
+        } else {
+          const violation = containerViolation(
+            `/jobs/${pointerSegment(jobId)}/container/image`,
+            containerObj.image,
+          )
+          if (violation !== undefined) violations.push(violation)
+        }
+      }
+    }
+    if (Object.hasOwn(job, 'services') && job.services !== undefined && job.services !== null) {
+      const services = record(job.services)
+      if (services === undefined) {
+        invalidShape = true
+      } else {
+        for (const serviceId of Object.keys(services).sort()) {
+          const service = record(services[serviceId])
+          if (service === undefined || typeof service.image !== 'string') {
+            invalidShape = true
+            continue
+          }
+          const violation = containerViolation(
+            `/jobs/${pointerSegment(jobId)}/services/${pointerSegment(serviceId)}/image`,
+            service.image,
+          )
+          if (violation !== undefined) violations.push(violation)
+        }
       }
     }
     if (job.steps === undefined) continue
@@ -478,12 +599,18 @@ export function analyzeGitHubActionsWorkflows(input: {
       })
       continue
     }
-    const references = referenceViolations(workflow)
+    const isCompositeAction = COMPOSITE_ACTION_PATH.test(slice.path)
+    const references = isCompositeAction
+      ? compositeActionViolations(workflow)
+      : referenceViolations(workflow)
     if (references.invalidShape) {
       diagnostics.add('GITHUB_ACTIONS_WORKFLOW_INVALID_SHAPE')
       incomplete = true
     }
-    const violations = [...permissionViolations(workflow), ...references.violations]
+    const violations = [
+      ...(isCompositeAction ? [] : permissionViolations(workflow)),
+      ...references.violations,
+    ]
       .sort((left, right) => left.locator.localeCompare(right.locator)
         || left.ruleId.localeCompare(right.ruleId))
     const sliceCandidateIds: string[] = []
@@ -547,7 +674,7 @@ export const createGitHubActionsSupplyChainAnalyzer: AnalyzerFactoryV1 = descrip
     return analyzeGitHubActionsWorkflows({
       subjectDigest: input.subject.digest,
       slices: input.subject.textSlices.filter(slice => (
-        /^\.github\/workflows\/[^/]+\.ya?ml$/iu.test(slice.path)
+        /^\.github\/(?:workflows\/[^/]+|actions\/.+\/action)\.ya?ml$/iu.test(slice.path)
       )),
     })
   },

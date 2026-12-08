@@ -11,9 +11,9 @@ export {
 
 /** Public product identity of this v0.1 release candidate. */
 export const SECURITY_ASSURANCE_PRODUCT_NAME = 'dsh-security-assurance' as const
-export const SECURITY_ASSURANCE_PRODUCT_VERSION = '0.1.0-rc.17' as const
+export const SECURITY_ASSURANCE_PRODUCT_VERSION = '0.1.0-rc.18' as const
 export const TARGET_HARNESS_VERSION = '0.1.2-alpha.1' as const
-export const REQUIRED_NODE_RANGE = '^22.19.0 || >=24.0.0' as const
+export const REQUIRED_NODE_RANGE = '^22.19.0 || >=24.9.0' as const
 
 /**
  * Closed, explicit set of DeepSeek Harness versions this package is verified
@@ -44,6 +44,16 @@ export const SUPPORTED_HARNESS_VERSIONS = Object.freeze([
   '0.1.7-rc.2',
   '0.2.0-rc.1',
   '0.2.0-rc.2',
+  '0.2.1-rc.1',
+  '0.2.1-rc.2',
+  '0.2.1-rc.3',
+  '0.2.1-rc.4',
+  '0.2.1-rc.5',
+  '0.2.2-rc.1',
+  '0.2.2-rc.2',
+  '0.2.2-rc.3',
+  '0.2.2-rc.4',
+  '0.2.2-rc.5',
 ] as const)
 
 /** Closed-world Harness version admission used by the composition invariant. */

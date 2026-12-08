@@ -301,6 +301,9 @@ export function completeRoleAttemptV1(
   if (current.lifecycleState !== 'RUNNING') {
     throw new TypeError('Only a RUNNING Role Attempt can complete')
   }
+  if (options.assessmentRevision <= current.assessmentRevision) {
+    throw new TypeError('Role Attempt completion requires a strictly higher Assessment revision')
+  }
   const { recordDigest: _recordDigest, ...currentCore } = current
   const core = roleAttemptRecordCoreV1Schema.parse({
     ...currentCore,
@@ -335,6 +338,9 @@ export function failRoleAttemptV1(
   const current = parseRoleAttemptRecordV1(options.current)
   if (current.lifecycleState !== 'RUNNING') {
     throw new TypeError('Only a RUNNING Role Attempt can fail')
+  }
+  if (options.assessmentRevision <= current.assessmentRevision) {
+    throw new TypeError('Role Attempt failure requires a strictly higher Assessment revision')
   }
   const { recordDigest: _recordDigest, ...currentCore } = current
   const core = roleAttemptRecordCoreV1Schema.parse({
@@ -372,6 +378,9 @@ export function cancelRoleAttemptV1(
   const current = parseRoleAttemptRecordV1(options.current)
   if (current.lifecycleState !== 'RUNNING') {
     throw new TypeError('Only a RUNNING Role Attempt can be canceled')
+  }
+  if (options.assessmentRevision <= current.assessmentRevision) {
+    throw new TypeError('Role Attempt cancellation requires a strictly higher Assessment revision')
   }
   const { recordDigest: _recordDigest, ...currentCore } = current
   const core = roleAttemptRecordCoreV1Schema.parse({

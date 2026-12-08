@@ -8,7 +8,7 @@ import {
   parseSourceSliceRequestV1,
   preflightSourceSliceRequestV1,
 } from '../source-slice-request.ts'
-import { canonicalJson, structuredDigest } from './canonical.ts'
+import { binaryDigest, canonicalJson, structuredDigest } from './canonical.ts'
 import { deepFreeze } from './freeze.ts'
 import type { ProtectedSourceSliceRedactionV1 } from './source-slice-protection.ts'
 import type { ProtectedSourceSliceSecretReviewV1 } from './source-slice-secret-review.ts'
@@ -375,17 +375,30 @@ export function admitProtectedSourceSliceEgressAuthorization(
   if (preflightSourceSliceRequestV1({ contextGrant, request }).decision !== 'MATERIAL_REVIEW_REQUIRED') {
     throw new TypeError('Source Slice egress authorization failed static preflight')
   }
-  if (request.disclosure.dataEgressPolicyId === 'egress/deny-by-default') {
+  const allowedBrokeredEgressPolicy = /^egress\/host-qualified(?:-v\d+|\/[a-z0-9._-]+)?$/iu
+  if (
+    request.disclosure.dataEgressPolicyId === 'egress/deny-by-default'
+    || !allowedBrokeredEgressPolicy.test(request.disclosure.dataEgressPolicyId)
+  ) {
     throw new TypeError('Deny-by-default Source Slice egress cannot be authorized')
   }
+  const observedMaterialBytes = Buffer.from(options.material.text, 'utf8')
+  const observedMaterialDigest = binaryDigest('application/octet-stream', observedMaterialBytes)
+  const observedRedactedBuf = Buffer.from(options.redaction.redactedText, 'utf8')
+  const observedRedactedDigest = binaryDigest(REDACTED_SOURCE_SLICE_MEDIA_TYPE, observedRedactedBuf)
+  const { redactionDigest: declaredRedactionDigest, ...redactionCore } = options.redaction
+  const observedRedactionDigest = structuredDigest(SOURCE_SLICE_REDACTION_MEDIA_TYPE, redactionCore)
   if (
     !sameDigest(options.material.requestDigest, request.requestDigest)
     || !sameDigest(options.material.subjectDigest, request.subjectDigest)
     || !sameDigest(options.material.digest, request.target.expectedSourceDigest)
+    || !sameDigest(options.material.digest, observedMaterialDigest)
     || options.redaction.path !== options.material.path
     || !sameDigest(options.redaction.requestDigest, request.requestDigest)
     || !sameDigest(options.redaction.subjectDigest, options.material.subjectDigest)
     || !sameDigest(options.redaction.sourceDigest, options.material.digest)
+    || !sameDigest(options.redaction.redactedDigest, observedRedactedDigest)
+    || !sameDigest(declaredRedactionDigest, observedRedactionDigest)
   ) {
     throw new TypeError('Source Slice egress authorization does not bind the admitted material')
   }

@@ -100,7 +100,7 @@ const findingsArtifactValueSchema = z.object({
   findings: z.array(validatedFindingSchema).max(1024),
 })
 
-const candidateAdmissionSchema = z.object({
+const admittedCandidateAdmissionSchema = z.object({
   schemaVersion: z.literal(1),
   state: z.literal('ADMITTED'),
   candidateId: candidateIdSchema,
@@ -112,6 +112,17 @@ const candidateAdmissionSchema = z.object({
   sourceAnchor: sourceAnchorSchema,
   evidenceArtifactIds: z.array(boundedIdentity).min(1).max(128),
 })
+
+const rejectedCandidateAdmissionSchema = z.object({
+  schemaVersion: z.literal(1),
+  state: z.enum(['INELIGIBLE', 'REJECTED_UNVERIFIED']),
+  candidateId: candidateIdSchema,
+})
+
+const candidateAdmissionSchema = z.discriminatedUnion('state', [
+  admittedCandidateAdmissionSchema,
+  rejectedCandidateAdmissionSchema,
+])
 
 const outcomeStateSchema = z.object({
   state: z.enum(['VALIDATED', 'REJECTED', 'UNRESOLVED']),
@@ -147,7 +158,7 @@ const validationEligibilitySchema = z.object({
   decision: z.enum(['ELIGIBLE', 'INELIGIBLE']),
   purpose: z.enum(['VALIDATION_EVIDENCE', 'COUNTER_EVIDENCE']),
   candidateId: candidateIdSchema,
-  evidenceArtifactIds: z.array(boundedIdentity).min(1).max(128),
+  evidenceArtifactIds: z.array(boundedIdentity).max(128),
   negativeControls: z.array(boundedIdentity).max(32),
 })
 
@@ -465,7 +476,7 @@ function validatedFindingDetail(
 
 function candidateFindingDetail(
   submission: FindingQuerySourceV1,
-  admission: z.infer<typeof candidateAdmissionSchema>,
+  admission: z.infer<typeof admittedCandidateAdmissionSchema>,
   outcome: z.infer<typeof candidateOutcomeSchema>,
   outcomeArtifactId: string,
 ): FindingDetailViewV1 {
@@ -577,18 +588,50 @@ function projectFindingSummaries(
     coverageRelations,
     hasProtectedDetail: true,
   }))
-  const admissions = new Map<string, z.infer<typeof candidateAdmissionSchema>>()
+  const admissions = new Map<string, z.infer<typeof admittedCandidateAdmissionSchema>>()
+  const rejectedAdmissions = new Set<string>()
   for (const artifact of submission.payload.evidence) {
     if (artifact.schemaId !== 'dsh/security-candidate-admission') continue
     const admission = candidateAdmissionSchema.parse(artifact.value)
-    if (admissions.has(admission.candidateId)) throw new TypeError('Candidate admission is duplicated')
-    admissions.set(admission.candidateId, admission)
+    if (admissions.has(admission.candidateId) || rejectedAdmissions.has(admission.candidateId)) {
+      throw new TypeError('Candidate admission is duplicated')
+    }
+    if (admission.state === 'ADMITTED') {
+      admissions.set(admission.candidateId, admission)
+    } else {
+      rejectedAdmissions.add(admission.candidateId)
+    }
   }
   for (const artifact of submission.payload.evidence) {
     if (artifact.schemaId !== 'dsh/security-validation-outcome') continue
     const state = outcomeStateSchema.parse(artifact.value).state
     if (state === 'VALIDATED') continue
     const outcome = candidateOutcomeSchema.parse(artifact.value)
+    if (rejectedAdmissions.has(outcome.candidateId)) {
+      findings.push({
+        schemaVersion: 1,
+        assessmentId: submission.payload.assessment.assessmentId,
+        assessmentRevision: submission.payload.assessment.assessmentRevision,
+        recordKind: outcome.state === 'REJECTED' ? 'REJECTED_CANDIDATE' : 'UNRESOLVED_CANDIDATE',
+        recordId: outcome.candidateId,
+        candidateId: outcome.candidateId,
+        recordRevision: 1,
+        validationState: outcome.state,
+        validationContractId: outcome.contractId,
+        weaknessClassification: {
+          primary: 'dsh/unverified-candidate',
+          secondary: [],
+        },
+        technicalSeverity: null,
+        evidenceConfidence: null,
+        policySignificance: null,
+        component: 'unverified-candidate',
+        sensitivity: 'PROTECTED_DETAIL',
+        coverageRelations,
+        hasProtectedDetail: false,
+      })
+      continue
+    }
     const admission = admissions.get(outcome.candidateId)
     if (admission === undefined) throw new TypeError('Candidate Outcome has no admitted Candidate record')
     findings.push({
@@ -690,9 +733,12 @@ export class FindingQueryModule {
       if (finding === undefined) throw new TypeError('Finding Summary has no sealed Finding record')
       return validatedFindingDetail(submission, finding)
     }
+    if (!summary.hasProtectedDetail) {
+      throw new FindingQueryNotFoundError('Unverified Candidate has no protected Finding detail')
+    }
     const admissionArtifact = submission.payload.evidence.find(artifact => {
       if (artifact.schemaId !== 'dsh/security-candidate-admission') return false
-      const parsed = candidateAdmissionSchema.safeParse(artifact.value)
+      const parsed = admittedCandidateAdmissionSchema.safeParse(artifact.value)
       return parsed.success && parsed.data.candidateId === summary.candidateId
     })
     const outcomeArtifact = submission.payload.evidence.find(artifact => {
@@ -705,7 +751,7 @@ export class FindingQueryModule {
     }
     return candidateFindingDetail(
       submission,
-      candidateAdmissionSchema.parse(admissionArtifact.value),
+      admittedCandidateAdmissionSchema.parse(admissionArtifact.value),
       candidateOutcomeSchema.parse(outcomeArtifact.value),
       outcomeArtifact.artifactId,
     )

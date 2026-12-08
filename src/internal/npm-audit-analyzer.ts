@@ -118,8 +118,10 @@ const npmAuditViaAdvisorySchema = z.strictObject({
   title: z.string().max(1024).optional(),
   url: z.string().max(2048).optional(),
   severity: npmAuditSeveritySchema.optional(),
+  cwe: z.array(z.string().max(64)).max(32).optional(),
+  cvss: z.record(z.string().max(64), z.unknown()).optional(),
   range: z.string().max(1024).optional(),
-})
+}).loose()
 const npmAuditVulnerabilitySchema = z.strictObject({
   name: z.string().min(1).max(512).optional(),
   severity: npmAuditSeveritySchema,
@@ -135,8 +137,8 @@ const npmAuditVulnerabilitySchema = z.strictObject({
   })]).optional(),
 }).loose()
 const npmAuditReportSchema = z.strictObject({
-  auditReportVersion: z.number().int().min(1).max(16).optional(),
-  vulnerabilities: z.record(z.string().max(512), npmAuditVulnerabilitySchema).optional(),
+  auditReportVersion: z.literal(2),
+  vulnerabilities: z.record(z.string().max(512), npmAuditVulnerabilitySchema),
   metadata: z.record(z.string().max(128), z.unknown()).optional(),
 }).loose()
 
@@ -213,8 +215,57 @@ type NpmAuditDiagnostic =
   | 'NPM_AUDIT_REPORT_INVALID_SHAPE'
   | 'NPM_AUDIT_CANDIDATE_LIMIT'
 
-const MAX_REPORT_SLICES = 127
-const MAX_CANDIDATES = 768
+// Sealed v1 bundles admit at most 128 records: 7 core + 3 analyzer + report
+// slices + (4 validation records per Candidate). Keep total slots <= 118.
+const MAX_BUNDLE_SLOTS = 118
+const MAX_REPORT_SLICES = 118
+const MAX_CANDIDATES = 29
+
+function hasDuplicateJsonKey(text: string): boolean {
+  type Frame = { readonly kind: 'OBJECT' | 'ARRAY'; readonly keys: Set<string> }
+  const stack: Frame[] = []
+  for (let index = 0; index < text.length;) {
+    const character = text[index]
+    if (character === '{' || character === '[') {
+      stack.push({ kind: character === '{' ? 'OBJECT' : 'ARRAY', keys: new Set() })
+      index += 1
+      continue
+    }
+    if (character === '}' || character === ']') {
+      stack.pop()
+      index += 1
+      continue
+    }
+    if (character !== '"') {
+      index += 1
+      continue
+    }
+    const start = index
+    index += 1
+    let escaped = false
+    while (index < text.length) {
+      const current = text[index++]!
+      if (escaped) escaped = false
+      else if (current === '\\') escaped = true
+      else if (current === '"') break
+    }
+    const token = text.slice(start, index)
+    let cursor = index
+    while (/\s/u.test(text[cursor] ?? '')) cursor += 1
+    const frame = stack.at(-1)
+    if (text[cursor] !== ':' || frame?.kind !== 'OBJECT') continue
+    try {
+      const key: unknown = JSON.parse(token)
+      if (typeof key === 'string') {
+        if (frame.keys.has(key)) return true
+        frame.keys.add(key)
+      }
+    } catch {
+      continue
+    }
+  }
+  return false
+}
 
 interface NormalizedCandidate {
   readonly candidateId: string
@@ -275,7 +326,8 @@ export function analyzeNpmAuditReport(input: {
   const reportSlices = [...input.slices].sort((left, right) => left.path.localeCompare(right.path))
   if (reportSlices.length === 0) diagnostics.add('NPM_AUDIT_REPORT_MISSING')
   const boundedSlices = reportSlices.slice(0, MAX_REPORT_SLICES)
-  if (reportSlices.length > boundedSlices.length) diagnostics.add('NPM_AUDIT_REPORT_LIMIT')
+  let incomplete = reportSlices.length > boundedSlices.length
+  if (incomplete) diagnostics.add('NPM_AUDIT_REPORT_LIMIT')
 
   const candidates: NormalizedCandidate[] = []
   const evidence: {
@@ -285,11 +337,21 @@ export function analyzeNpmAuditReport(input: {
     readonly value: NpmAuditReportEvidenceV1
   }[] = []
   let bytesRead = 0
-  let incomplete = false
+  let usedBundleSlots = 0
 
   for (const [index, slice] of boundedSlices.entries()) {
+    if (usedBundleSlots + 1 > MAX_BUNDLE_SLOTS) {
+      diagnostics.add('NPM_AUDIT_REPORT_LIMIT')
+      incomplete = true
+      break
+    }
     bytesRead += Buffer.byteLength(slice.text, 'utf8')
     const artifactId = index === 0 ? 'npm-audit-report' : `npm-audit-report-${index + 1}`
+    if (hasDuplicateJsonKey(slice.text)) {
+      diagnostics.add('NPM_AUDIT_REPORT_INVALID_JSON')
+      incomplete = true
+      continue
+    }
     let parsed: unknown
     try {
       parsed = JSON.parse(slice.text)
@@ -304,18 +366,26 @@ export function analyzeNpmAuditReport(input: {
       incomplete = true
       continue
     }
-    const vulnerabilities = report.data.vulnerabilities ?? {}
+    usedBundleSlots += 1
+    const vulnerabilities = report.data.vulnerabilities
     const totals = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFORMATIONAL: 0 }
     const entries: NpmAuditFindingEvidenceEntryV1[] = []
     for (const key of Object.keys(vulnerabilities).sort()) {
       const vulnerability = vulnerabilities[key]!
       const severity = evaluationSeverityFromNpmAudit[vulnerability.severity]
-      totals[severity] += 1
-      if (candidates.length >= MAX_CANDIDATES) {
+      const pointerValue = `/vulnerabilities/${escapeJsonPointerSegment(key)}`
+      if (pointerValue.length > 1024) {
+        diagnostics.add('NPM_AUDIT_REPORT_INVALID_SHAPE')
+        incomplete = true
+        continue
+      }
+      if (candidates.length >= MAX_CANDIDATES || usedBundleSlots + 4 > MAX_BUNDLE_SLOTS) {
         diagnostics.add('NPM_AUDIT_CANDIDATE_LIMIT')
         incomplete = true
         break
       }
+      totals[severity] += 1
+      usedBundleSlots += 4
       const name = vulnerability.name ?? key
       const advisory = firstAdvisory(vulnerability.via)
       const range = vulnerability.range ?? null
@@ -328,7 +398,7 @@ export function analyzeNpmAuditReport(input: {
         fileDigest: slice.digest,
         locator: {
           kind: 'JSON_POINTER' as const,
-          value: `/vulnerabilities/${escapeJsonPointerSegment(key)}`,
+          value: pointerValue,
         },
       }
       const candidateId = `candidate-${sha256Hex(canonicalJson({

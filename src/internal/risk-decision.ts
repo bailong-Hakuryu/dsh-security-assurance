@@ -246,7 +246,9 @@ export class RiskDecisionModule {
       riskDecisionRule: {
         ruleId: hasDeniedRisk
           ? 'explicit-risk-denial-preserves-policy-significance'
-          : 'authorized-time-bounded-risk-acceptance-removes-policy-blocking',
+          : hasExpiredAcceptance
+            ? 'expired-risk-acceptance-preserves-policy-significance'
+            : 'authorized-time-bounded-risk-acceptance-removes-policy-blocking',
         matched: true,
         outcome: verdict,
       },

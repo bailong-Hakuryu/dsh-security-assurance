@@ -21,17 +21,16 @@ const protocolSymbols = [
   RECEIVE_HARNESS_VERIFICATION,
 ] as const
 
-describe('ADR 0302 package-private protocol Symbols have versioned process identities', () => {
-  it('uses stable versioned Symbol.for identities across independently bundled entries', () => {
+describe('ADR 0302 package-private protocol Symbols have versioned module-private identities', () => {
+  it('keeps protocol symbols out of global Symbol.for registry while sharing them via bundled chunks', () => {
     for (const symbol of protocolSymbols) {
-      const key = Symbol.keyFor(symbol)
-      expect(key).toMatch(/^dsh-security-assurance(?::|\/internal\/).+\/v\d+$|^dsh-security-assurance:.+:v\d+$/u)
-      expect(Symbol.for(key!)).toBe(symbol)
+      expect(Symbol.keyFor(symbol)).toBeUndefined()
+      expect(symbol.description).toMatch(/^dsh-security-assurance(?::|\/internal\/).+\/v\d+$|^dsh-security-assurance:.+:v\d+$/u)
     }
-    expect(Symbol.keyFor(EXECUTE_CONTROL_PLANE_PROVIDER_OPERATION)).toBe(
+    expect(EXECUTE_CONTROL_PLANE_PROVIDER_OPERATION.description).toBe(
       'dsh-security-assurance/internal/execute-control-plane-provider-operation/v1',
     )
-    expect(Symbol.keyFor(RECEIVE_HARNESS_VERIFICATION)).toBe(
+    expect(RECEIVE_HARNESS_VERIFICATION.description).toBe(
       'dsh-security-assurance:receive-harness-verification:v2',
     )
   })

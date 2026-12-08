@@ -29,7 +29,7 @@ jobs:
       control_plane_version: ${{ steps.versions.outputs.control_plane_version }}
     steps:
       - name: Check out Security Assurance
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           path: plugin
           persist-credentials: false
@@ -45,7 +45,7 @@ jobs:
           fi
 
       - name: Check out qualified Harness
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: deepseek-ai/deepseek-harness
           ref: ${{ env.HARNESS_REF }}
@@ -53,7 +53,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out exact Control Plane ref
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: bailong-Hakuryu/dsh-engineering-control-plane
           ref: ${{ inputs.control_plane_ref }}
@@ -61,12 +61,12 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e469902396342080a22de3beae0271bf1b415b # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -161,7 +161,7 @@ jobs:
         working-directory: plugin
 
       - name: Upload immutable candidate files
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-candidate-files
           path: release-artifacts
@@ -187,13 +187,13 @@ jobs:
             proof_file: windows-platform.json
     steps:
       - name: Check out Security Assurance runner
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           path: plugin
           persist-credentials: false
 
       - name: Check out qualified Harness
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: deepseek-ai/deepseek-harness
           ref: ${{ env.HARNESS_REF }}
@@ -201,7 +201,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out exact Control Plane ref
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: bailong-Hakuryu/dsh-engineering-control-plane
           ref: ${{ inputs.control_plane_ref }}
@@ -209,18 +209,18 @@ jobs:
           persist-credentials: false
 
       - name: Download the prepared candidate files
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-candidate-files
           path: release-artifacts
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e469902396342080a22de3beae0271bf1b415b # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -258,7 +258,7 @@ jobs:
           DSH_RELEASE_PROOF_OUTPUT: ${{ github.workspace }}/release-proof/${{ matrix.proof_file }}
 
       - name: Upload platform proof
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: platform-proof-${{ matrix.proof_id }}
           path: release-proof/${{ matrix.proof_file }}
@@ -271,26 +271,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out Security Assurance
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           path: plugin
           persist-credentials: false
 
       - name: Download the prepared candidate files
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-candidate-files
           path: release-artifacts
 
       - name: Download all required platform proofs
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: platform-proof-*
           path: proofs
           merge-multiple: true
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
 
@@ -359,7 +359,7 @@ jobs:
         run: test -s ./release-evidence/release-proof-index.json
 
       - name: Upload release evidence index
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-evidence-index
           path: |

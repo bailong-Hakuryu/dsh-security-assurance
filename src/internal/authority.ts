@@ -1,4 +1,4 @@
-import type { SecurityInvocation } from '../contracts.ts'
+import type { RepositorySnapshotV1, SecurityInvocation } from '../contracts.ts'
 
 export type SecurityPermission =
   | 'health:read'
@@ -17,9 +17,14 @@ export type SecurityPermission =
   | 'risk:break-glass'
 export type SecurityCallerChannelKind = 'harness-session' | 'host-operator' | 'control-plane'
 
-/** Package-private method key that Cordis traceable Service proxies can forward. */
-export const RESOLVE_TRUSTED_INVOCATION = Symbol.for(
+/** Module-private method key shared only across package-owned chunks; never discoverable via Symbol.for. */
+export const RESOLVE_TRUSTED_INVOCATION = Symbol(
   'dsh-security-assurance/internal/resolve-trusted-invocation/v1',
+)
+
+/** Module-private lookup used only by the Host Repository Provider to reconcile configured roots. */
+export const RESOLVE_HOST_REPOSITORY_BY_ROOT = Symbol(
+  'dsh-security-assurance/internal/resolve-host-repository-by-root/v1',
 )
 
 /**
@@ -30,32 +35,39 @@ export interface TrustedCallerChannel {
   readonly kind: SecurityCallerChannelKind
   readonly principalId: string
   readonly permissions: readonly SecurityPermission[]
+  readonly isHostBootstrap?: boolean | undefined
 }
 
 type TrustedCallerChannelInput = {
   readonly kind: SecurityCallerChannelKind
   readonly principalId: string
   readonly permissions: readonly SecurityPermission[]
+  readonly isHostBootstrap?: boolean | undefined
 }
 
-// A structural channel object is not sufficient authority. Keep the brand in
-// a process-local shared registry so independently bundled adapter entries
-// still agree on the issued-channel identity.
-const TRUSTED_CHANNEL_REGISTRY_SLOT = Symbol.for(
-  'dsh-security-assurance/internal/trusted-channel-registry/v1',
-)
-const globalProtocol = globalThis as typeof globalThis & {
-  [TRUSTED_CHANNEL_REGISTRY_SLOT]?: WeakSet<object>
+// Module-private registry shared across the multi-entry package chunk without
+// exposing any mutable WeakSet on globalThis.
+const trustedChannels = new WeakSet<object>()
+const hostRepositoryBootstrapPromises = new WeakMap<object, Promise<void>>()
+
+/** Record the active Host Repository bootstrap settlement promise for invariant observation. */
+export function recordHostRepositoryBootstrap(service: object, ready: Promise<void>): () => void {
+  void ready.catch(() => {})
+  hostRepositoryBootstrapPromises.set(service, ready)
+  return () => {
+    if (hostRepositoryBootstrapPromises.get(service) === ready) {
+      hostRepositoryBootstrapPromises.delete(service)
+    }
+  }
 }
-if (globalProtocol[TRUSTED_CHANNEL_REGISTRY_SLOT] === undefined) {
-  Object.defineProperty(globalProtocol, TRUSTED_CHANNEL_REGISTRY_SLOT, {
-    configurable: false,
-    enumerable: false,
-    writable: false,
-    value: new WeakSet<object>(),
-  })
+
+/** Observe the recorded Host Repository bootstrap settlement promise, even if its Fiber rolled back. */
+export function getHostRepositoryBootstrap(service: unknown): Promise<void> | undefined {
+  if ((typeof service !== 'object' && typeof service !== 'function') || service === null) {
+    return undefined
+  }
+  return hostRepositoryBootstrapPromises.get(service)
 }
-const trustedChannels = globalProtocol[TRUSTED_CHANNEL_REGISTRY_SLOT]!
 
 /** Create a channel capability for package-owned Host/session adapters. */
 export function createTrustedCallerChannel(input: TrustedCallerChannelInput): TrustedCallerChannel {
@@ -63,6 +75,7 @@ export function createTrustedCallerChannel(input: TrustedCallerChannelInput): Tr
     kind: input.kind,
     principalId: input.principalId,
     permissions: Object.freeze([...input.permissions]),
+    ...input.isHostBootstrap === true ? { isHostBootstrap: true } : {},
   })
   trustedChannels.add(channel)
   return channel
@@ -72,6 +85,7 @@ export interface ResolvedSecurityAuthority {
   readonly kind: SecurityCallerChannelKind
   readonly principalId: string
   readonly permissions: ReadonlySet<SecurityPermission>
+  readonly isHostBootstrap?: boolean | undefined
 }
 
 /** Runtime identity registry for opaque, non-copyable Security Invocations. */
@@ -118,6 +132,7 @@ export class SecurityAuthorityResolver {
       kind: channel.kind,
       principalId: channel.principalId,
       permissions: new Set(channel.permissions),
+      isHostBootstrap: channel.kind === 'host-operator' && channel.isHostBootstrap === true,
     }))
     return token as SecurityInvocation
   }
@@ -134,6 +149,10 @@ export class SecurityAuthorityResolver {
 }
 
 type TrustedInvocationIssuer = (channel: TrustedCallerChannel) => SecurityInvocation
+type HostRepositoryRootLookup = (
+  invocation: SecurityInvocation,
+  canonicalRoot: string,
+) => Promise<RepositorySnapshotV1 | undefined>
 
 /** Resolve a capability through the same internal path used by product adapters. */
 export function resolveTrustedInvocation(
@@ -143,4 +162,17 @@ export function resolveTrustedInvocation(
   const issue = Reflect.get(owner, RESOLVE_TRUSTED_INVOCATION) as unknown
   if (typeof issue !== 'function') throw new TypeError('security authority resolver is not installed')
   return (issue as TrustedInvocationIssuer)(channel)
+}
+
+/** Resolve an existing Host-registered Repository snapshot by canonical root during bootstrap reconciliation. */
+export function resolveHostRepositoryByCanonicalRoot(
+  owner: object,
+  invocation: SecurityInvocation,
+  canonicalRoot: string,
+): Promise<RepositorySnapshotV1 | undefined> {
+  const lookup = Reflect.get(owner, RESOLVE_HOST_REPOSITORY_BY_ROOT) as unknown
+  if (typeof lookup !== 'function') {
+    throw new TypeError('host repository root lookup is not installed')
+  }
+  return (lookup as HostRepositoryRootLookup)(invocation, canonicalRoot)
 }

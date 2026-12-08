@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify and fresh-install (${{ matrix.os }})
+    name: Verify and fresh-install (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -25,19 +25,22 @@ jobs:
           - ubuntu-latest
           - macos-latest
           - windows-latest
+        node:
+          - '22.20.0'
+          - '24'
 
     steps:
       - name: Check out Security Assurance
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           path: plugin
           persist-credentials: false
 
       # Development and packed-profile checks use the same qualified sibling
       # layout as the release gate. Harness is immutable; Control Plane stays
-      # on main until its rc.10 provider binding has a new release tag.
+      # on main until its provider binding has a new release tag.
       - name: Check out qualified Harness
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: deepseek-ai/deepseek-harness
           ref: dsh-v0.1.2-alpha.1
@@ -45,7 +48,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out qualified Control Plane
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: bailong-Hakuryu/dsh-engineering-control-plane
           ref: main
@@ -53,14 +56,14 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@73e469902396342080a22de3beae0271bf1b415b # v6.1.1
         with:
           version: 11.7.0
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22.20.0
+          node-version: ${{ matrix.node }}
           cache: pnpm
           cache-dependency-path: |
             plugin/pnpm-lock.yaml
@@ -106,6 +109,34 @@ jobs:
       - name: Inspect packed artifact
         run: pnpm pack:dry-run
         working-directory: plugin
+
+      - name: Verify emitted declaration imports
+        shell: bash
+        working-directory: plugin
+        run: |
+          node --input-type=module <<'NODE'
+          import { readdirSync, readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+
+          const bad = []
+          const walk = dir => {
+            for (const entry of readdirSync(dir, { withFileTypes: true })) {
+              const full = join(dir, entry.name)
+              if (entry.isDirectory()) walk(full)
+              else if (entry.name.endsWith('.d.ts')) {
+                const text = readFileSync(full, 'utf8')
+                if (/(?:from|import)\s*(?:\(\s*)?['"]\.\.?\/[^'"]+\.tsx?['"]/u.test(text)) {
+                  bad.push(full)
+                }
+              }
+            }
+          }
+          walk('lib/types')
+          if (bad.length > 0) {
+            console.error('Unrewritten .ts/.tsx specifiers in .d.ts files:', bad)
+            process.exit(1)
+          }
+          NODE
 
       - name: Run packed Harness profile smoke
         run: pnpm pack:profile-smoke

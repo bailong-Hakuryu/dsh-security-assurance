@@ -45,12 +45,22 @@ export class WorkbenchBridge {
   readonly open = (assessmentId: string, returnFocus: HTMLElement): void => {
     const opener = this.opener
     if (opener === undefined || !isAssessmentId(assessmentId)) return
-    void opener(assessmentId, returnFocus)
+    try {
+      void Promise.resolve(opener(assessmentId, returnFocus)).catch(() => {})
+    } catch {
+      // Isolate synchronous opener errors from UI event handlers.
+    }
   }
 
   private publish(snapshot: WorkbenchBridgeSnapshot): void {
     if (this.snapshot === snapshot) return
     this.snapshot = snapshot
-    for (const listener of Array.from(this.listeners)) listener()
+    for (const listener of Array.from(this.listeners)) {
+      try {
+        listener()
+      } catch {
+        // Isolate subscriber exceptions so remaining listeners stay synchronized.
+      }
+    }
   }
 }

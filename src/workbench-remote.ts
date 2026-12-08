@@ -231,6 +231,7 @@ export interface WorkbenchEvidenceDisclosureViewV1 {
         readonly reason:
           | 'DISCLOSURE_NOT_AUTHORIZED'
           | 'PURPOSE_NOT_AUTHORIZED'
+          | 'EVIDENCE_NOT_ELIGIBLE'
           | 'PROTECTION_UNAVAILABLE'
           | 'SCHEMA_NOT_DISCLOSABLE'
           | 'PROFILE_BYTE_LIMIT'

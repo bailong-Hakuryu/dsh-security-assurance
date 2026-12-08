@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto'
-import { lstat, link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 
@@ -13,6 +13,7 @@ import {
   type ReleaseEvidenceManifestV1,
 } from './evaluation.ts'
 import {
+  publishExclusiveFile,
   ReleaseFileBoundaryError,
   releaseFileFailure,
   sameDigest,
@@ -305,18 +306,30 @@ function parsePax(bytes: Buffer): Map<string, string> {
   return values
 }
 
-function normalizedPackagePath(path: string): string {
+function normalizedPackagePath(rawPath: string, isDirectory: boolean): string {
+  const path = isDirectory && rawPath.endsWith('/') ? rawPath.slice(0, -1) : rawPath
   if (
     path.length === 0
     || path.length > 4_096
     || path.includes('\\')
     || path.startsWith('/')
-    || !path.startsWith('package/')
+    || (path !== 'package' && !path.startsWith('package/'))
     || path.split('/').some(segment => segment.length === 0 || segment === '.' || segment === '..')
   ) {
     return invalid('INVALID_PACKAGE_ARCHIVE', 'Package archive contains an invalid entry path.')
   }
   return path
+}
+
+function parsePaxSize(value: string): number {
+  if (!/^(?:0|[1-9]\d{0,15})$/u.test(value)) {
+    return invalid('INVALID_PACKAGE_ARCHIVE', 'Package archive has an invalid PAX size.')
+  }
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > maximumExpandedArchiveBytes) {
+    return invalid('INVALID_PACKAGE_ARCHIVE', 'Package archive PAX size exceeds its boundary.')
+  }
+  return parsed
 }
 
 function parsePackageArchive(compressedBytes: Buffer): readonly ArchiveEntry[] {
@@ -341,9 +354,12 @@ function parsePackageArchive(compressedBytes: Buffer): readonly ArchiveEntry[] {
       return [...entries.values()].sort((left, right) => left.path.localeCompare(right.path))
     }
     assertTarChecksum(bytes, offset)
-    const size = tarOctal(bytes, offset + 124, 12)
+    const headerSize = tarOctal(bytes, offset + 124, 12)
     const mode = tarOctal(bytes, offset + 100, 8) & 0o7777
     const typeFlag = String.fromCharCode(bytes[offset + 156] ?? 0)
+    const isMetaEntry = typeFlag === 'x' || typeFlag === 'g' || typeFlag === 'L'
+    const paxSizeRaw = !isMetaEntry ? (localPax.get('size') ?? globalPax.get('size')) : undefined
+    const size = paxSizeRaw !== undefined ? parsePaxSize(paxSizeRaw) : headerSize
     const bodyOffset = offset + tarBlockBytes
     const bodyEnd = bodyOffset + size
     const nextOffset = bodyOffset + Math.ceil(size / tarBlockBytes) * tarBlockBytes
@@ -353,8 +369,14 @@ function parsePackageArchive(compressedBytes: Buffer): readonly ArchiveEntry[] {
     const body = bytes.subarray(bodyOffset, bodyEnd)
     if (typeFlag === 'x' || typeFlag === 'g') {
       const pax = parsePax(body)
-      if (typeFlag === 'x') localPax = pax
-      else globalPax = new Map([...globalPax, ...pax])
+      if (typeFlag === 'x') {
+        localPax = pax
+      } else {
+        if (pax.has('path')) {
+          return invalid('INVALID_PACKAGE_ARCHIVE', 'Package archive global PAX header must not set path.')
+        }
+        globalPax = new Map([...globalPax, ...pax])
+      }
       offset = nextOffset
       continue
     }
@@ -366,11 +388,11 @@ function parsePackageArchive(compressedBytes: Buffer): readonly ArchiveEntry[] {
     if (typeFlag !== '\0' && typeFlag !== '0' && typeFlag !== '5') {
       return invalid('INVALID_PACKAGE_ARCHIVE', 'Package archive contains an unsupported entry type.')
     }
+    const kind = typeFlag === '5' ? 'DIRECTORY' as const : 'FILE' as const
     const name = tarString(bytes, offset, 100)
     const prefix = tarString(bytes, offset + 345, 155)
     const standardPath = prefix.length === 0 ? name : `${prefix}/${name}`
-    const path = normalizedPackagePath(localPax.get('path') ?? globalPax.get('path') ?? longName ?? standardPath)
-    const kind = typeFlag === '5' ? 'DIRECTORY' as const : 'FILE' as const
+    const path = normalizedPackagePath(localPax.get('path') ?? longName ?? standardPath, kind === 'DIRECTORY')
     if (entries.has(path) || entries.size >= maximumArchiveEntries || (kind === 'DIRECTORY' && size !== 0)) {
       return invalid('INVALID_PACKAGE_ARCHIVE', 'Package archive contains invalid duplicate or directory entries.')
     }
@@ -390,10 +412,56 @@ function utf8(bytes: Buffer): string | undefined {
   }
 }
 
+function hasDuplicateJsonKey(text: string): boolean {
+  type Frame = { readonly kind: 'OBJECT' | 'ARRAY'; readonly keys: Set<string> }
+  const stack: Frame[] = []
+  for (let index = 0; index < text.length;) {
+    const character = text[index]
+    if (character === '{' || character === '[') {
+      stack.push({ kind: character === '{' ? 'OBJECT' : 'ARRAY', keys: new Set() })
+      index += 1
+      continue
+    }
+    if (character === '}' || character === ']') {
+      stack.pop()
+      index += 1
+      continue
+    }
+    if (character !== '"') {
+      index += 1
+      continue
+    }
+    const start = index
+    index += 1
+    let escaped = false
+    while (index < text.length) {
+      const current = text[index++]!
+      if (escaped) escaped = false
+      else if (current === '\\') escaped = true
+      else if (current === '"') break
+    }
+    const token = text.slice(start, index)
+    let cursor = index
+    while (/\s/u.test(text[cursor] ?? '')) cursor += 1
+    const frame = stack.at(-1)
+    if (text[cursor] !== ':' || frame?.kind !== 'OBJECT') continue
+    try {
+      const key: unknown = JSON.parse(token)
+      if (typeof key === 'string') {
+        if (frame.keys.has(key)) return true
+        frame.keys.add(key)
+      }
+    } catch {
+      continue
+    }
+  }
+  return false
+}
+
 function jsonObject(bytes: Buffer): Record<string, unknown> {
   const text = utf8(bytes)
-  if (text === undefined) {
-    return invalid('INVALID_PACKAGE_MANIFEST', 'Package manifest is not valid UTF-8 JSON.')
+  if (text === undefined || hasDuplicateJsonKey(text)) {
+    return invalid('INVALID_PACKAGE_MANIFEST', 'Package manifest is not valid unique-key UTF-8 JSON.')
   }
   let decoded: unknown
   try {
@@ -489,7 +557,12 @@ function comparePackageArchives(
     if (candidateText === undefined || stableText === undefined) {
       return invalid('ARTIFACT_BEHAVIOR_MISMATCH', 'Proposed stable package changes binary content.')
     }
-    const promotedText = candidateText.replaceAll(candidateVersion, expectedStableVersion)
+    const escapedVersion = candidateVersion.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+    const versionTokenPattern = new RegExp(
+      `(?<![0-9A-Za-z._+-])${escapedVersion}(?![0-9A-Za-z._+-])`,
+      'gu',
+    )
+    const promotedText = candidateText.replace(versionTokenPattern, expectedStableVersion)
     if (promotedText === candidateText || promotedText !== stableText) {
       return invalid('ARTIFACT_BEHAVIOR_MISMATCH', 'Proposed stable package changes more than its version token.')
     }
@@ -520,13 +593,14 @@ async function writeReceipt(outputPath: string, receipt: ReleasePromotionHandoff
   await mkdir(parent, { recursive: true })
   const staging = await mkdtemp(resolve(parent, `.${basename(outputPath)}-`))
   const stagedFile = resolve(staging, basename(outputPath))
+  const content = serialized(receipt)
   try {
-    await writeFile(stagedFile, serialized(receipt), {
+    await writeFile(stagedFile, content, {
       encoding: 'utf8',
       flag: 'wx',
       mode: 0o600,
     })
-    await link(stagedFile, outputPath)
+    await publishExclusiveFile(stagedFile, outputPath, content)
   } catch {
     return invalid('OUTPUT_WRITE_FAILED', 'Release promotion handoff receipt could not be committed.')
   } finally {

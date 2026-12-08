@@ -201,19 +201,30 @@ export async function runGit(
   signal?: AbortSignal,
 ): Promise<Buffer> {
   canceled(signal)
-  const gitEnvironment: NodeJS.ProcessEnv = {
+  const gitEnvironment: NodeJS.ProcessEnv = {}
+  for (const key of Object.keys(process.env)) {
+    if (key.toUpperCase().startsWith('GIT_')) gitEnvironment[key] = undefined
+  }
+  Object.assign(gitEnvironment, {
     GIT_TERMINAL_PROMPT: '0',
     GCM_INTERACTIVE: 'Never',
     GIT_OPTIONAL_LOCKS: '0',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: undefined,
+    GIT_CONFIG_SYSTEM: undefined,
     GIT_CONFIG_COUNT: undefined,
     GIT_CONFIG_PARAMETERS: undefined,
+    GIT_EXTERNAL_DIFF: undefined,
+    GIT_EXEC_PATH: undefined,
+    GIT_SSH: undefined,
+    GIT_SSH_COMMAND: undefined,
     GIT_DIR: undefined,
     GIT_WORK_TREE: undefined,
     GIT_INDEX_FILE: undefined,
     GIT_OBJECT_DIRECTORY: undefined,
     GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
     GIT_CEILING_DIRECTORIES: undefined,
-  }
+  })
   let executable: string
   try {
     executable = await subprocess.resolveExecutable('git', undefined, signal)
@@ -229,6 +240,12 @@ export async function runGit(
         executable,
         '-c',
         'core.fsmonitor=false',
+        '-c',
+        'core.untrackedCache=false',
+        '-c',
+        'diff.external=',
+        '-c',
+        'core.hooksPath=',
         '--no-replace-objects',
         '--literal-pathspecs',
         ...args,
@@ -493,13 +510,16 @@ async function readBounded(handle: FileHandle, maxBytes: number): Promise<Buffer
 }
 
 async function stableFile(path: string): Promise<StableFile> {
-  const entry = await lstat(path)
-  if (!entry.isFile()) throw new SubjectFreezeError('invalid_subject', 'Workspace entry is not a regular file')
-  if (entry.size > MAX_SUBJECT_BYTES) {
+  const entry = await lstat(path, { bigint: true })
+  if (entry.isSymbolicLink() || !entry.isFile()) {
+    throw new SubjectFreezeError('invalid_subject', 'Workspace entry is not a regular file')
+  }
+  if (entry.size > BigInt(MAX_SUBJECT_BYTES)) {
     throw new SubjectFreezeError('resource_limit', 'Workspace file exceeds the Subject byte limit')
   }
-  const nonBlocking = process.platform === 'win32' ? 0 : constants.O_NONBLOCK
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | nonBlocking)
+  const noFollow = constants.O_NOFOLLOW ?? 0
+  const nonBlocking = process.platform === 'win32' ? 0 : (constants.O_NONBLOCK ?? 0)
+  const handle = await open(path, constants.O_RDONLY | noFollow | nonBlocking)
   try {
     const before = await handle.stat({ bigint: true })
     if (!before.isFile()) throw new SubjectFreezeError('invalid_subject', 'Workspace entry is not a regular file')
@@ -508,10 +528,18 @@ async function stableFile(path: string): Promise<StableFile> {
     }
     const bytes = await readBounded(handle, MAX_SUBJECT_BYTES)
     const after = await handle.stat({ bigint: true })
+    const postLstat = await lstat(path, { bigint: true })
+    if (postLstat.isSymbolicLink() || !postLstat.isFile()) {
+      throw new SubjectFreezeError('unstable_subject', 'Workspace file was replaced during Subject Freeze')
+    }
     if (after.size > BigInt(MAX_SUBJECT_BYTES)) {
       throw new SubjectFreezeError('resource_limit', 'Workspace file exceeds the Subject byte limit')
     }
-    if (statSignature(before) !== statSignature(after) || BigInt(bytes.byteLength) !== after.size) {
+    if (
+      statSignature(before) !== statSignature(after)
+      || statSignature(entry) !== statSignature(postLstat)
+      || BigInt(bytes.byteLength) !== after.size
+    ) {
       throw new SubjectFreezeError('unstable_subject', 'Workspace file changed during Subject Freeze')
     }
     return { bytes, signature: statSignature(after) }
@@ -574,7 +602,7 @@ async function materializeWorkspace(
   const untrackedArgs = ['ls-files', '--others', '--exclude-standard', '-z'] as const
   const branchArgs = ['symbolic-ref', '--quiet', '--short', 'HEAD'] as const
   const statusArgs = ['status', '--porcelain=v2', '-z', '--untracked-files=all'] as const
-  const trackedDiffArgs = ['diff', '--binary', '--no-ext-diff', 'HEAD', '--'] as const
+  const trackedDiffArgs = ['diff', '--binary', '--no-ext-diff', '--no-textconv', 'HEAD', '--'] as const
   let beforeBranch: string | undefined
   let beforeStatus: Buffer | undefined
   let beforeTrackedDiff: Buffer | undefined
@@ -622,6 +650,7 @@ async function materializeWorkspace(
       continue
     }
     const sourcePath = join(repositoryRoot, ...path.split('/'))
+    await assertWorkspacePathWithinRoot(resolvedRepositoryRoot, sourcePath, false)
     const metadata = await lstat(sourcePath, { bigint: true })
     if (metadata.isSymbolicLink()) {
       const target = await readlink(sourcePath)
@@ -750,9 +779,9 @@ async function lockTree(path: string): Promise<void> {
   for (const entry of entries) {
     const child = join(path, entry.name)
     if (entry.isDirectory()) await lockTree(child)
-    else await chmod(child, 0o444)
+    else await chmod(child, 0o400)
   }
-  await chmod(path, 0o555)
+  await chmod(path, 0o500)
 }
 
 function recordValue(value: unknown): Record<string, unknown> {
@@ -1228,7 +1257,7 @@ export async function readVerifiedGitHubWorkflowSlices(
   const workflowEntries = manifest.entries.map(recordValue).filter(entry => (
     entry.kind === 'file'
     && typeof entry.path === 'string'
-    && /^\.github\/workflows\/[^/]+\.ya?ml$/iu.test(entry.path)
+    && /^\.github\/(?:workflows\/[^/]+|actions\/.+\/action)\.ya?ml$/iu.test(entry.path)
     && targetIncludesPath(target, entry.path)
   ))
   if (workflowEntries.length > MAX_ANALYZER_SOURCE_SLICES) {

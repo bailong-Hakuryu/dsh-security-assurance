@@ -98,9 +98,17 @@ import type {
 } from './analyzer.ts'
 import { REGISTER_ANALYZER_QUALIFICATION } from './internal/analyzer-qualification-registration.ts'
 import {
+  RESOLVE_HOST_REPOSITORY_BY_ROOT,
   RESOLVE_TRUSTED_INVOCATION,
   SecurityAuthorityResolver,
+  type ResolvedSecurityAuthority,
+  type TrustedCallerChannel,
 } from './internal/authority.ts'
+import {
+  modelFindingLocation,
+  RESOLVE_FINDING_LOCATIONS,
+  type ModelFindingLocationV1,
+} from './internal/finding-location.ts'
 import {
   controlPlaneAssessmentIdentitySchema,
   LOOKUP_CONTROL_PLANE_ASSESSMENT,
@@ -131,7 +139,6 @@ import {
   type ControlPlaneRepositoryBindingMatcher,
   verifyControlPlaneRepositoryBinding,
 } from './internal/control-plane-repository-binding.ts'
-import type { TrustedCallerChannel } from './internal/authority.ts'
 import { AnalyzerRegistry } from './internal/analyzer-registry.ts'
 import { canonicalJson } from './internal/canonical.ts'
 import { deepFreeze } from './internal/freeze.ts'
@@ -324,6 +331,7 @@ export {
 const EXPORT_DELIVERY_IDLE_SCAN_MS = 30_000
 const EXPORT_DELIVERY_WORKER_ERROR_RETRY_MS = 1_000
 const EXPORT_RETENTION_REAPER_RETRY_MS = 30_000
+const ASSESSMENT_CANCELLATION_QUIESCENCE_MS = 30_000
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -336,7 +344,7 @@ function nodeVersionIsSupported(version: string): boolean {
   if (match === null) return false
   const major = Number(match[1])
   const minor = Number(match[2])
-  return major >= 24 || (major === 22 && minor >= 19)
+  return major > 24 || (major === 24 && minor >= 9) || (major === 22 && minor >= 19)
 }
 
 function failure<T>(
@@ -380,8 +388,10 @@ function buildRuntimeHealth(
   nodeSupported: boolean,
   harnessVerification: HarnessVerificationResult,
   harnessVerificationChecks: readonly HarnessVerificationCheck[],
+  requireHarnessVerification: boolean,
 ): RuntimeHealthSnapshot {
   const harnessBlocked = harnessVerification === 'FAIL'
+    || (requireHarnessVerification && harnessVerification !== 'PASS')
   const mutationsAdmitted = nodeSupported && persistenceReady && !harnessBlocked
   const state = lifecycleState === 'ACTIVE'
     ? mutationsAdmitted ? 'READY' : 'READ_ONLY_SAFE'
@@ -507,15 +517,23 @@ function requestedStrongerControlsAreValid(controlIds: readonly string[]): boole
 export interface Config {
   /** Optional explicit Harness home; defaults through the shared DSH_HOME resolver. */
   readonly dshHome?: string | undefined
+  /**
+   * When true (set by `cordis.patch.yml` for Harness deployments), mutations
+   * remain blocked in `READ_ONLY_SAFE` until `dsh-security-assurance/invariant`
+   * commits `PASS`. Only trusted Host bootstrap registration may run beforehand.
+   */
+  readonly requireHarnessVerification?: boolean | undefined
 }
 
 /** Harness/Cordis configuration contract for startup-time validation and UI tooling. */
-export const Config = Schema.object({
+export const Config: Schema<Config> = Schema.object({
   dshHome: Schema.string(),
-})
+  requireHarnessVerification: Schema.boolean(),
+}) as unknown as Schema<Config>
 
 const securityAssuranceConfigSchema: z.ZodType<Config> = z.strictObject({
   dshHome: z.string().min(1).max(4096).optional(),
+  requireHarnessVerification: z.boolean().optional(),
 })
 
 class SecurityArtifactIntegrityError extends Error {
@@ -529,6 +547,7 @@ class SecurityArtifactIntegrityError extends Error {
  */
 export class SecurityAssuranceService extends Service {
   static inject = ['subprocess']
+  static readonly Config = Config
 
   private readonly authorityResolver = new SecurityAuthorityResolver()
   private readonly analyzerRegistry = new AnalyzerRegistry()
@@ -539,9 +558,12 @@ export class SecurityAssuranceService extends Service {
   private readonly riskDecisions = new RiskDecisionModule()
   private readonly actualNodeVersion = process.versions.node
   private readonly runtimeCompatible = nodeVersionIsSupported(this.actualNodeVersion)
+  private readonly requireHarnessVerification: boolean
   private readonly ready: Promise<SecurityPersistence | undefined>
   private readonly securityRoot: string
   private readonly subprocess: SubprocessRuntime
+  private readonly disposeController = new AbortController()
+  private readonly inFlightStarts = new Set<Promise<unknown>>()
   private readonly runningAssessments = new Map<AssessmentId, {
     readonly controller: AbortController
     readonly task: Promise<void>
@@ -550,6 +572,7 @@ export class SecurityAssuranceService extends Service {
   private exportDeliveryWorkerTask: Promise<void> | undefined
   private exportDeliveryWakePending = false
   private exportDeliveryWake: (() => void) | undefined
+  private backgroundWorkStarted = false
   private lifecycleState: ServiceLifecycleState = 'ACTIVE'
   private disposed = false
   private harnessVerification: HarnessVerificationResult = 'PENDING_INVARIANT'
@@ -561,6 +584,7 @@ export class SecurityAssuranceService extends Service {
     this.subprocess = ctx.subprocess
     const parsedConfig = securityAssuranceConfigSchema.safeParse(config)
     if (!parsedConfig.success) throw new TypeError('Security Assurance configuration is invalid')
+    this.requireHarnessVerification = parsedConfig.data.requireHarnessVerification === true
     this.securityRoot = join(resolveDshHome(parsedConfig.data.dshHome), 'security-assurance')
     this.exportDelivery = new ExportDeliveryModule(this.securityRoot)
     // Self-register the bundled npm audit normalization Analyzer and its
@@ -668,6 +692,60 @@ export class SecurityAssuranceService extends Service {
       ) => this.executeControlPlaneProviderOperation(invocation, operation, options),
     })
 
+    Object.defineProperty(this, RESOLVE_HOST_REPOSITORY_BY_ROOT, {
+      configurable: false,
+      enumerable: false,
+      writable: false,
+      value: async (invocation: SecurityInvocation, canonicalRoot: string) => {
+        const authority = this.authorityResolver.authority(invocation)
+        if (
+          authority?.kind !== 'host-operator'
+          || !authority.permissions.has('repository:admin')
+        ) throw new TypeError('host repository root lookup is unauthorized')
+        const persistence = await this.ready
+        if (persistence === undefined || this.disposed) return undefined
+        return persistence.resolveRepositoryByCanonicalRoot(canonicalRoot)?.snapshot
+      },
+    })
+    Object.defineProperty(this, RESOLVE_FINDING_LOCATIONS, {
+      configurable: false,
+      enumerable: false,
+      writable: false,
+      value: async (
+        invocation: SecurityInvocation,
+        page: FindingListPageV1,
+        signal?: AbortSignal,
+      ): Promise<ReadonlyMap<string, ModelFindingLocationV1>> => {
+        const locations = new Map<string, ModelFindingLocationV1>()
+        if (!this.authorityResolver.authorizes(invocation, 'assessment:read')) return locations
+        if (page.findings.length === 0) return locations
+        signal?.throwIfAborted()
+        let source: FindingQuerySourceV1 | undefined
+        try {
+          source = await this.findingQuerySource(page.assessmentId)
+        } catch {
+          return locations
+        }
+        if (source === undefined) return locations
+        for (const summary of page.findings) {
+          signal?.throwIfAborted()
+          try {
+            const detail = this.findingQueries.get(source, {
+              schemaVersion: 1,
+              assessmentId: summary.assessmentId,
+              assessmentRevision: summary.assessmentRevision,
+              recordId: summary.recordId,
+              recordRevision: summary.recordRevision,
+            })
+            const location = modelFindingLocation(detail.sourceAnchor)
+            if (location !== undefined) locations.set(summary.recordId, location)
+          } catch {
+            // Omit location when one Finding detail cannot be projected.
+          }
+        }
+        return locations
+      },
+    })
     Object.defineProperty(this, RECEIVE_HARNESS_VERIFICATION, {
       configurable: false,
       enumerable: false,
@@ -686,27 +764,26 @@ export class SecurityAssuranceService extends Service {
         this.harnessVerificationChecks = deepFreeze(
           contribution.checks.map(check => ({ ...check })),
         )
+        if (contribution.result === 'PASS') {
+          void this.ready.then(persistence => this.maybeStartBackgroundWork(persistence)).catch(() => {})
+        }
         return true
       }) satisfies HarnessVerificationReceiver,
     })
 
     void this.ready.catch(() => {})
-    void this.ready.then(persistence => {
-      if (!this.admitsMutations(persistence)) return
-      for (const assessmentId of persistence.listCreatedAssessmentIds()) {
-        this.launchAssessment(persistence, assessmentId)
-      }
-      this.startExportDeliveryWorker()
-    }).catch(() => {})
+    void this.ready.then(persistence => this.maybeStartBackgroundWork(persistence)).catch(() => {})
     ctx.effect(async () => {
       const persistence = await this.ready
       return async () => {
         this.lifecycleState = 'QUIESCING'
+        this.disposeController.abort(new Error('Security Assurance is disposing'))
         try {
           for (const running of this.runningAssessments.values()) running.controller.abort()
           this.exportDeliveryWorkerController.abort()
           this.wakeExportDeliveryWorker()
           await Promise.allSettled([
+            ...this.inFlightStarts,
             ...[...this.runningAssessments.values()].map(running => running.task),
             ...(this.exportDeliveryWorkerTask === undefined ? [] : [this.exportDeliveryWorkerTask]),
           ])
@@ -761,6 +838,7 @@ export class SecurityAssuranceService extends Service {
           this.runtimeCompatible,
           this.harnessVerification,
           this.harnessVerificationChecks,
+          this.requireHarnessVerification,
         ),
       })
     } catch {
@@ -857,7 +935,7 @@ export class SecurityAssuranceService extends Service {
         return failure('INVALID_REQUEST', 'The request does not match registerRepository schema version 1.')
       }
       const persistence = await this.ready
-      if (!this.admitsMutations(persistence)) {
+      if (!this.admitsMutations(persistence, authority)) {
         return failure('UNAVAILABLE', 'Repository mutations are unavailable in read-only-safe mode.', true)
       }
       const canonicalRoot = await realpath(parsed.data.root)
@@ -911,7 +989,7 @@ export class SecurityAssuranceService extends Service {
         return failure('INVALID_REQUEST', 'The request does not match updateRepository schema version 1.')
       }
       const persistence = await this.ready
-      if (!this.admitsMutations(persistence)) {
+      if (!this.admitsMutations(persistence, authority)) {
         return failure('UNAVAILABLE', 'Repository mutations are unavailable in read-only-safe mode.', true)
       }
       const receipt = persistence.updateRepository({
@@ -948,7 +1026,7 @@ export class SecurityAssuranceService extends Service {
         return failure('INVALID_REQUEST', 'The request does not match disableRepository schema version 1.')
       }
       const persistence = await this.ready
-      if (!this.admitsMutations(persistence)) {
+      if (!this.admitsMutations(persistence, authority)) {
         return failure('UNAVAILABLE', 'Repository mutations are unavailable in read-only-safe mode.', true)
       }
       const receipt = persistence.disableRepository({
@@ -1108,51 +1186,64 @@ export class SecurityAssuranceService extends Service {
           )
         }
       }
-      const analyzerPortfolio = this.analyzerRegistry.freezeSelection(
-        repository.snapshot.bindings.policyId,
-        parsed.data.assessmentMode,
-        repository.snapshot.bindings.platform,
-        qualificationEvaluationInstant,
-      )
-
-      const frozen = await freezeSubject({
-        subprocess: this.subprocess,
-        repositoryRoot: repository.canonicalRoot,
-        securityRoot: this.securityRoot,
-        source: parsed.data.subject,
-        target: parsed.data.target,
-        signal: options.signal,
-      })
-      const interruptedAfterFreeze = interruption<AssessmentReceiptV1>(options)
-      if (interruptedAfterFreeze !== undefined) return interruptedAfterFreeze
-      const preparedContract = prepareAssessmentContract({
-        policyId: repository.snapshot.bindings.policyId,
-        assessmentMode: parsed.data.assessmentMode,
-        assessmentProfileId: parsed.data.assessmentProfileId,
-        target: parsed.data.target,
-        targetDigest: frozen.targetDigest,
-        requestedStrongerControlIds: parsed.data.requestedStrongerControlIds,
-        analyzerPortfolio,
-      })
-      const receipt = persistence.createAssessment({
-        principalId: authority.principalId,
-        authorityKind: authority.kind,
-        idempotencyKey: parsed.data.idempotencyKey,
-        repositoryId: parsed.data.repositoryId,
-        expectedRepositoryRevision: repository.snapshot.repositoryRevision,
-        canonicalRequest: parsed.data,
-        subject: parsed.data.subject,
-        subjectDigest: frozen.manifestDigest,
-        subjectStats: {
-          files: frozen.files,
-          bytes: frozen.bytes,
-          symbolicLinks: frozen.symbolicLinks,
-          submodules: frozen.submodules,
-        },
-        preparedContract,
-      })
-      this.launchAssessment(persistence, receipt.assessmentId)
-      return deepFreeze({ ok: true, value: receipt })
+      const startWork = (async (): Promise<SecurityResult<AssessmentReceiptV1>> => {
+        const freezeSignal = options.signal === undefined
+          ? this.disposeController.signal
+          : AbortSignal.any([options.signal, this.disposeController.signal])
+        const frozen = await freezeSubject({
+          subprocess: this.subprocess,
+          repositoryRoot: repository.canonicalRoot,
+          securityRoot: this.securityRoot,
+          source: parsed.data.subject,
+          target: parsed.data.target,
+          signal: freezeSignal,
+        })
+        if (this.disposed || this.lifecycleState !== 'ACTIVE') {
+          return failure('UNAVAILABLE', 'Security Assurance is shutting down.', true)
+        }
+        const interruptedAfterFreeze = interruption<AssessmentReceiptV1>(options)
+        if (interruptedAfterFreeze !== undefined) return interruptedAfterFreeze
+        const analyzerPortfolio = this.analyzerRegistry.freezeSelection(
+          repository.snapshot.bindings.policyId,
+          parsed.data.assessmentMode,
+          repository.snapshot.bindings.platform,
+          qualificationEvaluationInstant,
+        )
+        const preparedContract = prepareAssessmentContract({
+          policyId: repository.snapshot.bindings.policyId,
+          assessmentMode: parsed.data.assessmentMode,
+          assessmentProfileId: parsed.data.assessmentProfileId,
+          target: parsed.data.target,
+          targetDigest: frozen.targetDigest,
+          requestedStrongerControlIds: parsed.data.requestedStrongerControlIds,
+          analyzerPortfolio,
+        })
+        const receipt = persistence.createAssessment({
+          principalId: authority.principalId,
+          authorityKind: authority.kind,
+          idempotencyKey: parsed.data.idempotencyKey,
+          repositoryId: parsed.data.repositoryId,
+          expectedRepositoryRevision: repository.snapshot.repositoryRevision,
+          canonicalRequest: parsed.data,
+          subject: parsed.data.subject,
+          subjectDigest: frozen.manifestDigest,
+          subjectStats: {
+            files: frozen.files,
+            bytes: frozen.bytes,
+            symbolicLinks: frozen.symbolicLinks,
+            submodules: frozen.submodules,
+          },
+          preparedContract,
+        })
+        this.launchAssessment(persistence, receipt.assessmentId)
+        return deepFreeze({ ok: true, value: receipt })
+      })()
+      this.inFlightStarts.add(startWork)
+      try {
+        return await startWork
+      } finally {
+        this.inFlightStarts.delete(startWork)
+      }
     } catch (error) {
       if (error instanceof SubjectFreezeError) {
         if (error.code === 'canceled') {
@@ -1191,6 +1282,12 @@ export class SecurityAssuranceService extends Service {
       const persistence = await this.ready
       if (!this.admitsMutations(persistence)) {
         return failure('UNAVAILABLE', 'Assessment resume is unavailable in read-only-safe mode.', true)
+      }
+      if (
+        authority.kind === 'harness-session'
+        && persistence.findAssessmentStartAuthorityKind(parsed.data.assessmentId) === 'control-plane'
+      ) {
+        return failure('UNAUTHORIZED', 'Harness sessions cannot resume Control Plane Assessments.')
       }
       const receipt = persistence.resumeAssessment({
         principalId: authority.principalId,
@@ -1241,6 +1338,12 @@ export class SecurityAssuranceService extends Service {
       if (!this.admitsMutations(persistence)) {
         return failure('UNAVAILABLE', 'Assessment cancellation is unavailable in read-only-safe mode.', true)
       }
+      if (
+        authority.kind === 'harness-session'
+        && persistence.findAssessmentStartAuthorityKind(parsed.data.assessmentId) === 'control-plane'
+      ) {
+        return failure('UNAUTHORIZED', 'Harness sessions cannot cancel Control Plane Assessments.')
+      }
       const receipt = persistence.requestAssessmentCancellation({
         principalId: authority.principalId,
         authorityKind: authority.kind,
@@ -1253,7 +1356,15 @@ export class SecurityAssuranceService extends Service {
       const running = this.runningAssessments.get(receipt.assessmentId)
       if (running !== undefined) {
         running.controller.abort(new Error('Assessment cancellation requested'))
-        await running.task.catch(() => {})
+        const quiesced = await this.waitForAssessmentQuiescence(running.task, options)
+        if (!quiesced) {
+          return interruption<AssessmentCancellationReceiptV1>(options)
+            ?? failure(
+              'DEADLINE_EXCEEDED',
+              'Assessment cancellation did not reach quiescence before the deadline.',
+              true,
+            )
+        }
       }
       persistence.completeAssessmentCancellation(receipt.assessmentId, receipt.assessmentRevision)
       return deepFreeze({ ok: true, value: receipt })
@@ -1564,8 +1675,8 @@ export class SecurityAssuranceService extends Service {
       if (replay !== undefined) {
         try {
           await this.finalizeResolvedRiskDecision(persistence, replay.assessmentId)
-        } catch {
-          // The immutable receipt remains replayable while a failed Seal stays BLOCKED for recovery.
+        } catch (error) {
+          this.ctx.logger?.warn('security assurance risk decision seal retry failed: %s', error instanceof Error ? error.name : String(error))
         }
         return deepFreeze({ ok: true, value: replay })
       }
@@ -1604,8 +1715,8 @@ export class SecurityAssuranceService extends Service {
       const receipt = persistence.recordRiskDecision({ ...persistenceInput, authorizationMode })
       try {
         await this.finalizeResolvedRiskDecision(persistence, receipt.assessmentId)
-      } catch {
-        // The decision commit is authoritative; a failed Seal remains visibly BLOCKED for recovery.
+      } catch (error) {
+        this.ctx.logger?.warn('security assurance risk decision seal finalization failed: %s', error instanceof Error ? error.name : String(error))
       }
       return deepFreeze({ ok: true, value: receipt })
     } catch (error) {
@@ -1686,7 +1797,10 @@ export class SecurityAssuranceService extends Service {
             },
           })
         }
-        await new Promise(resolve => setTimeout(resolve, Math.min(25, remaining)))
+        if (this.disposed || this.lifecycleState === 'STOPPED') {
+          return failure('UNAVAILABLE', 'Security Assurance is shutting down.', true)
+        }
+        await this.sleepInterruptible(Math.min(25, remaining), options.signal)
       }
     } catch (error) {
       return this.assessmentReadFailure(error)
@@ -1825,6 +1939,10 @@ export class SecurityAssuranceService extends Service {
       if (!parsed.success) {
         return failure('INVALID_REQUEST', 'The request does not match getExport schema version 1.')
       }
+      const persistence = await this.ready
+      if (persistence === undefined || this.disposed) {
+        return failure('UNAVAILABLE', 'Export queries are unavailable while the private store is offline.', true)
+      }
       if (parsed.data.kind === 'DOWNLOAD') {
         if (!authority.permissions.has('export:download')) {
           return failure('UNAUTHORIZED', 'The caller is not authorized to download Exports.')
@@ -1892,76 +2010,95 @@ export class SecurityAssuranceService extends Service {
     operation: ControlPlaneAssessmentOperation,
     options: InvocationOptions,
   ): Promise<ControlPlaneAssessmentOperationOutcome> {
-    const repository = await this.getRepository(
-      invocation,
-      { schemaVersion: 1, repositoryId: operation.repositoryId },
-      options,
-    )
-    if (!repository.ok) return controlPlaneSecurityFailure(repository.error.code)
-    if (repository.value.state !== 'ENABLED') {
-      return { kind: 'EXTERNAL_FAILURE', reason: 'blocked', code: 'repository_disabled' }
-    }
-    let repositoryBindingMatches: boolean
-    try {
-      repositoryBindingMatches = await verifyControlPlaneRepositoryBinding(
-        this,
+    let startedAssessmentId: AssessmentId
+    let revision: number
+    if (operation.kind === 'RECOVER') {
+      const existing = await lookupControlPlaneAssessment(this, invocation, {
+        idempotencyKey: controlPlaneOperationIdempotencyKey(
+          'start',
+          operation.context,
+          operation.repositoryId,
+        ),
+        repositoryId: operation.repositoryId,
+      })
+      if (existing === undefined) {
+        return { kind: 'EXTERNAL_FAILURE', reason: 'blocked', code: 'assessment_not_started' }
+      }
+      startedAssessmentId = existing.assessmentId
+      revision = existing.assessmentRevision
+    } else {
+      const repository = await this.getRepository(
         invocation,
-        operation.repositoryId,
-        operation.context,
+        { schemaVersion: 1, repositoryId: operation.repositoryId },
+        options,
       )
-    } catch {
-      return { kind: 'EXTERNAL_FAILURE', reason: 'blocked', code: 'repository_binding_unavailable' }
-    }
-    if (!repositoryBindingMatches) {
-      return { kind: 'EXTERNAL_FAILURE', reason: 'failed', code: 'repository_binding_mismatch' }
+      if (!repository.ok) return controlPlaneSecurityFailure(repository.error.code)
+      if (repository.value.state !== 'ENABLED') {
+        return { kind: 'EXTERNAL_FAILURE', reason: 'blocked', code: 'repository_disabled' }
+      }
+      let repositoryBindingMatches: boolean
+      try {
+        repositoryBindingMatches = await verifyControlPlaneRepositoryBinding(
+          this,
+          invocation,
+          operation.repositoryId,
+          operation.context,
+        )
+      } catch {
+        return { kind: 'EXTERNAL_FAILURE', reason: 'blocked', code: 'repository_binding_unavailable' }
+      }
+      if (!repositoryBindingMatches) {
+        return { kind: 'EXTERNAL_FAILURE', reason: 'failed', code: 'repository_binding_mismatch' }
+      }
+
+      const started = await this.startAssessment(invocation, {
+        schemaVersion: 1,
+        contractVersion: 1,
+        idempotencyKey: controlPlaneOperationIdempotencyKey(
+          'start',
+          operation.context,
+          operation.repositoryId,
+        ),
+        repositoryId: operation.repositoryId,
+        subject: {
+          kind: 'workspace_change',
+          branch: operation.context.subject.branch,
+          baseCommit: operation.context.subject.head,
+          workspaceFingerprint: operation.context.subject.workspaceFingerprint,
+          producedChangeFingerprint: operation.context.subject.producedChangeFingerprint,
+        },
+        assessmentMode: 'CHANGE',
+        assessmentProfileId: repository.value.bindings.assessmentProfileId,
+        target: {
+          kind: 'change',
+          baseCommit: operation.context.subject.head,
+          workspaceFingerprint: operation.context.subject.workspaceFingerprint,
+          producedChangeFingerprint: operation.context.subject.producedChangeFingerprint,
+          impactCone: 'POLICY_DEFAULT',
+        },
+        requestedStrongerControlIds: [],
+      }, options)
+      if (!started.ok) return controlPlaneSecurityFailure(started.error.code)
+      await reachControlPlaneCancellationCrashCheckpoint(
+        this,
+        'after_assessment_started',
+        started.value.assessmentId,
+      )
+      startedAssessmentId = started.value.assessmentId
+      revision = started.value.assessmentRevision
     }
 
-    const started = await this.startAssessment(invocation, {
-      schemaVersion: 1,
-      contractVersion: 1,
-      idempotencyKey: controlPlaneOperationIdempotencyKey(
-        'start',
-        operation.context,
-        operation.repositoryId,
-      ),
-      repositoryId: operation.repositoryId,
-      subject: {
-        kind: 'workspace_change',
-        branch: operation.context.subject.branch,
-        baseCommit: operation.context.subject.head,
-        workspaceFingerprint: operation.context.subject.workspaceFingerprint,
-        producedChangeFingerprint: operation.context.subject.producedChangeFingerprint,
-      },
-      assessmentMode: 'CHANGE',
-      assessmentProfileId: repository.value.bindings.assessmentProfileId,
-      target: {
-        kind: 'change',
-        baseCommit: operation.context.subject.head,
-        workspaceFingerprint: operation.context.subject.workspaceFingerprint,
-        producedChangeFingerprint: operation.context.subject.producedChangeFingerprint,
-        impactCone: 'POLICY_DEFAULT',
-      },
-      requestedStrongerControlIds: [],
-    }, options)
-    if (!started.ok) return controlPlaneSecurityFailure(started.error.code)
-    await reachControlPlaneCancellationCrashCheckpoint(
-      this,
-      'after_assessment_started',
-      started.value.assessmentId,
-    )
-
-    let revision: number = started.value.assessmentRevision
     while (true) {
       const assessment = await this.getAssessment(invocation, {
         schemaVersion: 1,
-        assessmentId: started.value.assessmentId,
+        assessmentId: startedAssessmentId,
       }, options)
       if (!assessment.ok) return controlPlaneSecurityFailure(assessment.error.code)
       revision = assessment.value.assessmentRevision
       if (assessment.value.state === 'SEALED') {
         const submission = await this.getAssuranceSubmission(invocation, {
           schemaVersion: 1,
-          assessmentId: started.value.assessmentId,
+          assessmentId: startedAssessmentId,
         }, options)
         if (!submission.ok) return controlPlaneSecurityFailure(submission.error.code)
         return controlPlaneSealedOutcome(assessment.value, submission.value)
@@ -1975,7 +2112,11 @@ export class SecurityAssuranceService extends Service {
           contractVersion: 1,
           assessmentId: assessment.value.assessmentId,
           expectedAssessmentRevision: assessment.value.assessmentRevision,
-          idempotencyKey: controlPlaneOperationIdempotencyKey('resume', operation.context),
+          idempotencyKey: controlPlaneOperationIdempotencyKey(
+            'resume',
+            operation.context,
+            assessment.value.assessmentRevision,
+          ),
           reason: {
             code: 'CONTROL_PLANE_PROVIDER_RECOVERY',
             summary: 'Reconcile the durable Control Plane Provider invocation after host restart.',
@@ -1991,7 +2132,7 @@ export class SecurityAssuranceService extends Service {
 
       const changed = await this.waitForAssessmentRevision(invocation, {
         schemaVersion: 1,
-        assessmentId: started.value.assessmentId,
+        assessmentId: startedAssessmentId,
         afterRevision: revision,
         timeoutMs: 5_000,
       }, options)
@@ -2040,7 +2181,11 @@ export class SecurityAssuranceService extends Service {
         contractVersion: 1,
         assessmentId: assessment.value.assessmentId,
         expectedAssessmentRevision: assessment.value.assessmentRevision,
-        idempotencyKey: controlPlaneOperationIdempotencyKey('cancel', operation.context),
+        idempotencyKey: controlPlaneOperationIdempotencyKey(
+          'cancel',
+          operation.context,
+          assessment.value.assessmentRevision,
+        ),
         reason: {
           code: 'CONTROL_PLANE_MISSION_CANCELED',
           summary: 'Cancel the external Assessment because its owning Mission was explicitly canceled.',
@@ -2072,11 +2217,82 @@ export class SecurityAssuranceService extends Service {
 
   private admitsMutations(
     persistence: SecurityPersistence | undefined,
+    authority?: ResolvedSecurityAuthority,
   ): persistence is SecurityPersistence {
-    return persistence !== undefined
-      && this.lifecycleState === 'ACTIVE'
-      && this.runtimeCompatible
-      && this.harnessVerification !== 'FAIL'
+    if (
+      persistence === undefined
+      || this.lifecycleState !== 'ACTIVE'
+      || !this.runtimeCompatible
+      || this.harnessVerification === 'FAIL'
+    ) {
+      return false
+    }
+    if (this.requireHarnessVerification && this.harnessVerification !== 'PASS') {
+      return authority?.isHostBootstrap === true
+    }
+    return true
+  }
+
+  private maybeStartBackgroundWork(persistence: SecurityPersistence | undefined): void {
+    if (this.backgroundWorkStarted || !this.admitsMutations(persistence)) return
+    this.backgroundWorkStarted = true
+    for (const assessmentId of persistence.listCreatedAssessmentIds()) {
+      this.launchAssessment(persistence, assessmentId)
+    }
+    for (const assessmentId of persistence.listResolvedRiskDecisionAssessmentIds()) {
+      void this.finalizeResolvedRiskDecision(persistence, assessmentId).catch((error) => {
+        this.ctx.logger?.warn('security assurance startup risk-decision seal recovery failed: %s', error instanceof Error ? error.name : String(error))
+      })
+    }
+    this.startExportDeliveryWorker()
+  }
+
+  private sleepInterruptible(delayMs: number, signal?: AbortSignal): Promise<void> {
+    if (delayMs <= 0 || signal?.aborted || this.disposeController.signal.aborted) {
+      return Promise.resolve()
+    }
+    return new Promise((resolve) => {
+      let settled = false
+      const done = (): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', done)
+        this.disposeController.signal.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, delayMs)
+      signal?.addEventListener('abort', done, { once: true })
+      this.disposeController.signal.addEventListener('abort', done, { once: true })
+    })
+  }
+
+  private async waitForAssessmentQuiescence(
+    task: Promise<void>,
+    options: InvocationOptions,
+  ): Promise<boolean> {
+    const deadlineRemaining = options.deadlineEpochMs === undefined
+      ? ASSESSMENT_CANCELLATION_QUIESCENCE_MS
+      : Math.max(0, Math.min(ASSESSMENT_CANCELLATION_QUIESCENCE_MS, options.deadlineEpochMs - Date.now()))
+    const signals: AbortSignal[] = [
+      this.disposeController.signal,
+      AbortSignal.timeout(Math.max(1, deadlineRemaining)),
+    ]
+    if (options.signal !== undefined) signals.push(options.signal)
+    const combined = AbortSignal.any(signals)
+    if (combined.aborted) return false
+    return new Promise<boolean>((resolve) => {
+      let settled = false
+      const finish = (quiesced: boolean): void => {
+        if (settled) return
+        settled = true
+        combined.removeEventListener('abort', onAbort)
+        resolve(quiesced)
+      }
+      const onAbort = (): void => finish(false)
+      combined.addEventListener('abort', onAbort, { once: true })
+      void task.then(() => finish(true), () => finish(true))
+    })
   }
 
   private startExportDeliveryWorker(): void {
@@ -2570,7 +2786,7 @@ export class SecurityAssuranceService extends Service {
   private exportFailure<T>(error: unknown): SecurityResult<T> {
     if (error instanceof ExportDeliveryError) {
       if (error.code === 'IDEMPOTENCY_CONFLICT') {
-        return failure('CONFLICT', 'The Export idempotency key conflicts with a different request.')
+        return failure('IDEMPOTENCY_CONFLICT', 'The Export idempotency key conflicts with a different request.')
       }
       if (error.code === 'NOT_FOUND') return failure('NOT_FOUND', 'The Export does not exist.')
       if (

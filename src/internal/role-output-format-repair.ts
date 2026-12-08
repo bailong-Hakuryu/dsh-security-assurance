@@ -436,44 +436,108 @@ function readJsonStringToken(
   throw new TypeError('Role output contains an invalid JSON string token')
 }
 
-function tokenizeJsonScalars(text: string): readonly SemanticTokenV1[] {
-  const tokens: SemanticTokenV1[] = []
+const MAX_STRICT_JSON_DEPTH = 64
+const STICKY_JSON_NUMBER_RE = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/yu
+const STICKY_JSON_LITERAL_RE = /(?:true|false|null)/yu
+
+function isJsonDelimiter(text: string, index: number): boolean {
+  if (index >= text.length) return true
+  const code = text.charCodeAt(index)
+  if (code === 0x09 || code === 0x0a || code === 0x0d || code === 0x20) return true
+  return '{}[],:"'.includes(text[index]!)
+}
+
+interface StructureAndScalarTokenV1 {
+  readonly kind: 'punct' | 'string' | 'number' | 'boolean' | 'null'
+  readonly value: string
+}
+
+function tokenizeJsonWithStructure(text: string): {
+  readonly scalars: readonly SemanticTokenV1[]
+  readonly structural: readonly StructureAndScalarTokenV1[]
+} {
+  if (text.charCodeAt(0) === 0xfeff) {
+    throw new TypeError('Role output must not contain a UTF-8 BOM')
+  }
+  const scalars: SemanticTokenV1[] = []
+  const structural: StructureAndScalarTokenV1[] = []
   let index = 0
   while (index < text.length) {
-    const rest = text.slice(index)
-    if ([0x09, 0x0a, 0x0d, 0x20].includes(text.charCodeAt(index))) {
+    const code = text.charCodeAt(index)
+    if (code === 0x09 || code === 0x0a || code === 0x0d || code === 0x20) {
       index += 1
       continue
     }
-    if ('{}[],:'.includes(text[index]!)) {
+    const ch = text[index]!
+    if (ch === ',') {
       index += 1
       continue
     }
-    if (text[index] === '"') {
+    if ('{}[]:'.includes(ch)) {
+      structural.push({ kind: 'punct', value: ch })
+      index += 1
+      continue
+    }
+    if (ch === '"') {
       const stringToken = readJsonStringToken(text, index)
-      tokens.push({ kind: 'string', value: JSON.parse(stringToken.token) as string })
+      const value = JSON.parse(stringToken.token) as string
+      scalars.push({ kind: 'string', value })
+      structural.push({ kind: 'string', value })
       index = stringToken.nextIndex
       continue
     }
-    const numberToken = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/u.exec(rest)
-    if (numberToken) {
-      tokens.push({ kind: 'number', value: canonicalJson(JSON.parse(numberToken[0])) })
-      index += numberToken[0].length
+    STICKY_JSON_NUMBER_RE.lastIndex = index
+    const numberToken = STICKY_JSON_NUMBER_RE.exec(text)
+    if (numberToken !== null) {
+      const nextIndex = index + numberToken[0].length
+      if (!isJsonDelimiter(text, nextIndex)) {
+        throw new TypeError('Role output contains an invalid adjacent JSON number token')
+      }
+      const value = canonicalJson(JSON.parse(numberToken[0]))
+      scalars.push({ kind: 'number', value })
+      structural.push({ kind: 'number', value })
+      index = nextIndex
       continue
     }
-    const literalToken = /^(?:true|false|null)/u.exec(rest)
-    if (literalToken) {
-      const value: unknown = JSON.parse(literalToken[0])
-      tokens.push({
-        kind: value === null ? 'null' : 'boolean',
-        value: canonicalJson(value),
-      })
-      index += literalToken[0].length
+    STICKY_JSON_LITERAL_RE.lastIndex = index
+    const literalToken = STICKY_JSON_LITERAL_RE.exec(text)
+    if (literalToken !== null) {
+      const nextIndex = index + literalToken[0].length
+      if (!isJsonDelimiter(text, nextIndex)) {
+        throw new TypeError('Role output contains an invalid adjacent JSON literal token')
+      }
+      const parsed: unknown = JSON.parse(literalToken[0])
+      const kind = parsed === null ? 'null' : 'boolean'
+      const value = canonicalJson(parsed)
+      scalars.push({ kind, value })
+      structural.push({ kind, value })
+      index = nextIndex
       continue
     }
     throw new TypeError('Role output contains a non-JSON token that cannot be syntax-only repaired')
   }
-  return deepFreeze(tokens)
+  return { scalars: deepFreeze(scalars), structural: deepFreeze(structural) }
+}
+
+function tokenizeJsonScalars(text: string): readonly SemanticTokenV1[] {
+  return tokenizeJsonWithStructure(text).scalars
+}
+
+function structuralSkeletonPreserved(
+  original: readonly StructureAndScalarTokenV1[],
+  repaired: readonly StructureAndScalarTokenV1[],
+): boolean {
+  if (repaired.length < original.length) return false
+  for (let i = 0; i < original.length; i += 1) {
+    const left = original[i]!
+    const right = repaired[i]!
+    if (left.kind !== right.kind || left.value !== right.value) return false
+  }
+  for (let i = original.length; i < repaired.length; i += 1) {
+    const extra = repaired[i]!
+    if (extra.kind !== 'punct' || (extra.value !== '}' && extra.value !== ']')) return false
+  }
+  return true
 }
 
 function skipJsonWhitespace(text: string, start: number): number {
@@ -487,7 +551,10 @@ function skipJsonWhitespace(text: string, start: number): number {
   return index
 }
 
-function parseStrictJsonValue(text: string, start: number): number {
+function parseStrictJsonValue(text: string, start: number, depth = 0): number {
+  if (depth > MAX_STRICT_JSON_DEPTH) {
+    throw new TypeError('Role output JSON exceeds maximum nesting depth')
+  }
   let index = skipJsonWhitespace(text, start)
   const character = text[index]
   if (character === '"') {
@@ -511,7 +578,7 @@ function parseStrictJsonValue(text: string, start: number): number {
       if (text[index] !== ':') {
         throw new TypeError('Role output JSON object key lacks a value separator')
       }
-      index = skipJsonWhitespace(text, parseStrictJsonValue(text, index + 1))
+      index = skipJsonWhitespace(text, parseStrictJsonValue(text, index + 1, depth + 1))
       if (text[index] === '}') return index + 1
       if (text[index] !== ',') {
         throw new TypeError('Role output JSON object lacks an entry separator')
@@ -523,7 +590,7 @@ function parseStrictJsonValue(text: string, start: number): number {
     index = skipJsonWhitespace(text, index + 1)
     if (text[index] === ']') return index + 1
     while (index < text.length) {
-      index = skipJsonWhitespace(text, parseStrictJsonValue(text, index))
+      index = skipJsonWhitespace(text, parseStrictJsonValue(text, index, depth + 1))
       if (text[index] === ']') return index + 1
       if (text[index] !== ',') {
         throw new TypeError('Role output JSON array lacks an entry separator')
@@ -531,16 +598,20 @@ function parseStrictJsonValue(text: string, start: number): number {
       index = skipJsonWhitespace(text, index + 1)
     }
   }
-  const rest = text.slice(index)
-  const numberToken = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/u.exec(rest)
-  if (numberToken) return index + numberToken[0].length
-  const literalToken = /^(?:true|false|null)/u.exec(rest)
-  if (literalToken) return index + literalToken[0].length
+  STICKY_JSON_NUMBER_RE.lastIndex = index
+  const numberToken = STICKY_JSON_NUMBER_RE.exec(text)
+  if (numberToken !== null) return index + numberToken[0].length
+  STICKY_JSON_LITERAL_RE.lastIndex = index
+  const literalToken = STICKY_JSON_LITERAL_RE.exec(text)
+  if (literalToken !== null) return index + literalToken[0].length
   throw new TypeError('Role output is not one strict JSON value')
 }
 
 function assertStrictJsonDocument(text: string): void {
-  const nextIndex = skipJsonWhitespace(text, parseStrictJsonValue(text, 0))
+  if (text.charCodeAt(0) === 0xfeff) {
+    throw new TypeError('Role output must not contain a UTF-8 BOM')
+  }
+  const nextIndex = skipJsonWhitespace(text, parseStrictJsonValue(text, 0, 0))
   if (nextIndex !== text.length) {
     throw new TypeError('Role output contains bytes after its strict JSON value')
   }
@@ -829,10 +900,15 @@ export function admitRoleOutputFormatRepairV1(
     }
     throw new TypeError('Repaired Role output still fails strict payload parsing or schema validation')
   }
-  const originalTokens = tokenizeJsonScalars(originalText)
-  const repairedTokens = tokenizeJsonScalars(repairedText)
-  if (!sameValue(originalTokens, repairedTokens)) {
-    throw new TypeError('Format Repair changed, added, removed, or reordered semantic scalars')
+  const originalParsed = tokenizeJsonWithStructure(originalText)
+  const repairedParsed = tokenizeJsonWithStructure(repairedText)
+  const originalTokens = originalParsed.scalars
+  const repairedTokens = repairedParsed.scalars
+  if (
+    !sameValue(originalTokens, repairedTokens)
+    || !structuralSkeletonPreserved(originalParsed.structural, repairedParsed.structural)
+  ) {
+    throw new TypeError('Format Repair changed, added, removed, or reordered semantic scalars or JSON structure')
   }
   const invocationLineage = [originalRecord, repairRecord].map(record => ({
     invocationId: record.invocationId,

@@ -1,9 +1,10 @@
-import { lstat, link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'node:path'
 
 import {
   ReleaseFileBoundaryError,
   digestRawFile,
+  publishExclusiveFile,
   releaseFileFailure,
   sameDigest,
 } from './internal/release-file-verification.ts'
@@ -48,13 +49,14 @@ async function writeExclusiveJson(outputPath: string, value: unknown): Promise<v
   await mkdir(parent, { recursive: true })
   const staging = await mkdtemp(resolve(parent, `.${basename(outputPath)}-`))
   const stagedFile = resolve(staging, basename(outputPath))
+  const content = `${JSON.stringify(value, null, 2)}\n`
   try {
-    await writeFile(stagedFile, `${JSON.stringify(value, null, 2)}\n`, {
+    await writeFile(stagedFile, content, {
       encoding: 'utf8',
       flag: 'wx',
       mode: 0o600,
     })
-    await link(stagedFile, outputPath)
+    await publishExclusiveFile(stagedFile, outputPath, content)
   } catch (error) {
     if (error instanceof ReleaseFileBoundaryError) throw error
     return releaseFileFailure('OUTPUT_WRITE_FAILED', 'Release proof output could not be committed.')

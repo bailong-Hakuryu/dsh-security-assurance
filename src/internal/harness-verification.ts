@@ -36,30 +36,14 @@ export type HarnessVerificationReceiver = (
 ) => boolean
 
 /**
- * Separate bundles share this private protocol through versioned global slots.
- * The opaque authority prevents callers that merely discover the receiver
- * symbol from replacing or revoking the active contribution.
+ * Package-private verification protocol shared across the multi-entry chunk.
+ * Non-global symbols and a module-private authority object prevent untrusted
+ * plugins from discovering, forging, or revoking Harness verification state.
  */
-export const RECEIVE_HARNESS_VERIFICATION = Symbol.for(
+export const RECEIVE_HARNESS_VERIFICATION = Symbol(
   'dsh-security-assurance:receive-harness-verification:v2',
 )
 
-const HARNESS_VERIFICATION_AUTHORITY_SLOT = Symbol.for(
-  'dsh-security-assurance:harness-verification-authority:v2',
+export const HARNESS_VERIFICATION_AUTHORITY: object = Object.freeze(
+  Object.create(null) as object,
 )
-
-const globalProtocol = globalThis as typeof globalThis & {
-  [HARNESS_VERIFICATION_AUTHORITY_SLOT]?: object
-}
-
-if (globalProtocol[HARNESS_VERIFICATION_AUTHORITY_SLOT] === undefined) {
-  Object.defineProperty(globalProtocol, HARNESS_VERIFICATION_AUTHORITY_SLOT, {
-    configurable: false,
-    enumerable: false,
-    writable: false,
-    value: Object.freeze(Object.create(null) as object),
-  })
-}
-
-export const HARNESS_VERIFICATION_AUTHORITY =
-  globalProtocol[HARNESS_VERIFICATION_AUTHORITY_SLOT]!

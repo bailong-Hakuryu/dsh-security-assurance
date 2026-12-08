@@ -5,13 +5,22 @@
  * repository-controlled sentence, markup, or control character reaches the
  * model; the anchor's file digest and the file's content never do.
  */
-import type { FindingSourceAnchorViewV1 } from '../contracts.ts'
+import type {
+  FindingListPageV1,
+  FindingSourceAnchorViewV1,
+  SecurityInvocation,
+} from '../contracts.ts'
 
 /** Where a Finding is, as a model tool may state it. */
 export interface ModelFindingLocationV1 {
   readonly path: string
   readonly pointer: string
 }
+
+/** Package-private batch location resolver avoiding N+1 sealed bundle re-verification. */
+export const RESOLVE_FINDING_LOCATIONS = Symbol(
+  'dsh-security-assurance/internal/resolve-finding-locations/v1',
+)
 
 const SEGMENT = /^[A-Za-z0-9._-]{1,64}$/u
 const MAX_SEGMENTS = 8
@@ -32,4 +41,22 @@ export function modelFindingLocation(
   if (!plainSegments(path.split('/'))) return undefined
   if (pointer !== '' && (!pointer.startsWith('/') || !plainSegments(pointer.slice(1).split('/')))) return undefined
   return { path, pointer }
+}
+
+type FindingLocationBatchResolver = (
+  invocation: SecurityInvocation,
+  page: FindingListPageV1,
+  signal?: AbortSignal,
+) => Promise<ReadonlyMap<string, ModelFindingLocationV1>>
+
+/** Resolve allowlisted locations for a Finding page with a single verified bundle read. */
+export function resolveFindingLocations(
+  service: object,
+  invocation: SecurityInvocation,
+  page: FindingListPageV1,
+  signal?: AbortSignal,
+): Promise<ReadonlyMap<string, ModelFindingLocationV1>> | undefined {
+  const resolver = Reflect.get(service, RESOLVE_FINDING_LOCATIONS) as unknown
+  if (typeof resolver !== 'function') return undefined
+  return (resolver as FindingLocationBatchResolver)(invocation, page, signal)
 }

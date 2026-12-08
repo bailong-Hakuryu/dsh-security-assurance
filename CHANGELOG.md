@@ -2,6 +2,37 @@
 
 ## [Unreleased]
 
+## [0.1.0-rc.18] - 2026-12-08
+
+- **Harness 0.2.1 / 0.2.2 & Node 24 matrix:** Admit DeepSeek Harness
+  `0.2.1-rc.1` through `0.2.1-rc.5` and `0.2.2-rc.1` through `0.2.2-rc.5`,
+  declare `engines.dsh: ">=0.1.2-alpha.1 <0.3.0-0"`, raise `engines.node` to
+  `^22.19.0 || >=24.9.0`, and route Harness `>=0.2.2-alpha.2` compatibility
+  lanes exclusively to Node 24 while keeping Node 22/24 coverage for earlier
+  Harness versions. Add `prepare` for git-source installs.
+- **Standalone boot & cross-plugin decoupling:** Remove the deleted upstream
+  `@deepseek-ai/dsh-invariants` peer dependency and patch entry, make
+  `dsh-security-assurance/invariant` self-contained without hard-injecting
+  `invariants` or `securityAssuranceHostRepositories`, and lazily bind
+  `dsh-security-assurance/control-plane-provider` to optional
+  `dsh-engineering-control-plane` (`^0.2.2 || ^0.3.0`). Both plugins now boot
+  independently or jointly in any order.
+- **Bundle & `.d.ts` packaging fixes:** Consolidate ESM entries into a single
+  multi-entry `tsdown` build with shared `lib/chunks/*.js`, eliminate all
+  `globalThis[Symbol.for(...)]` mutable registries and global symbol backdoors,
+  and add `scripts/finalize-dts.mjs` plus CI verification so shipped
+  `lib/types/**/*.d.ts` files have zero raw `.ts`/`.tsx` imports.
+- **Security audit remediation:** Merge overlapping secret redaction spans and
+  expand PEM/PGP/camelCase/multiline redaction rules; re-verify material and
+  redaction digests before egress authorization and isolate `Promise.race`
+  rejections; verify `slice.digest` in candidate admission and harden O(N)
+  format-repair lexing with nesting depth cap; harden all 6 built-in/report
+  analyzers (`npm-audit`, `gitleaks`, `github-actions`, `pnpm-lockfile`,
+  `npm-publish-surface`, `node-package-lifecycle`) and safe `INELIGIBLE`
+  finding projection; enforce `requireHarnessVerification` fail-closed gate,
+  Schemastery `Config` schemas, CAS policy reconciliation, SQLite
+  `busy_timeout`/`0o600` WAL/SHM/crash recovery, symlink-safe `O_NOFOLLOW`
+  release CLIs, and 40-char SHA-pinned GitHub Actions across all workflows.
 - Admit DeepSeek Harness `0.2.0-rc.2`, npm `latest` since 2026-09-29, into
   the closed verified set and the exact DSH peer disjunction. It ships the
   same Cordis graph as 0.2.0-rc.1 (`4.0.4`, loader `1.0.5`, include `1.0.9`),

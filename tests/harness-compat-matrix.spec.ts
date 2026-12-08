@@ -55,6 +55,16 @@ const PUBLISHED_VERSIONS = [
   '0.1.7-rc.2',
   '0.2.0-rc.1',
   '0.2.0-rc.2',
+  '0.2.1-rc.1',
+  '0.2.1-rc.2',
+  '0.2.1-rc.3',
+  '0.2.1-rc.4',
+  '0.2.1-rc.5',
+  '0.2.2-rc.1',
+  '0.2.2-rc.2',
+  '0.2.2-rc.3',
+  '0.2.2-rc.4',
+  '0.2.2-rc.5',
 ] as const
 
 function tagLine(version: string, index: number, peeled = false): string {
@@ -123,6 +133,16 @@ describe('declared Harness compatibility window', () => {
       '0.1.7-rc.2',
       '0.2.0-rc.1',
       '0.2.0-rc.2',
+      '0.2.1-rc.1',
+      '0.2.1-rc.2',
+      '0.2.1-rc.3',
+      '0.2.1-rc.4',
+      '0.2.1-rc.5',
+      '0.2.2-rc.1',
+      '0.2.2-rc.2',
+      '0.2.2-rc.3',
+      '0.2.2-rc.4',
+      '0.2.2-rc.5',
     ])
     expect(SUPPORTED_HARNESS_VERSIONS[0]).toBe(TARGET_HARNESS_VERSION)
     expect(isSupportedHarnessVersion('0.1.2-alpha.1')).toBe(true)
@@ -140,6 +160,8 @@ describe('declared Harness compatibility window', () => {
     expect(isSupportedHarnessVersion('0.1.7-rc.2')).toBe(true)
     expect(isSupportedHarnessVersion('0.2.0-rc.1')).toBe(true)
     expect(isSupportedHarnessVersion('0.2.0-rc.2')).toBe(true)
+    expect(isSupportedHarnessVersion('0.2.1-rc.5')).toBe(true)
+    expect(isSupportedHarnessVersion('0.2.2-rc.5')).toBe(true)
     // Superseded prereleases with their own vendor graphs stay unverified and closed.
     expect(isSupportedHarnessVersion('0.1.6-alpha.1')).toBe(false)
     expect(isSupportedHarnessVersion('0.1.7-alpha.1')).toBe(false)
@@ -203,6 +225,16 @@ describe('declared Harness compatibility window', () => {
     ], SUPPORTED_HARNESS_VERSIONS)).toEqual({ status: 'SUPPORTED', version: '0.2.0-rc.2' })
 
     expect(evaluateHarnessVersionAdmission([
+      { packageName: '@deepseek-ai/dsh-tools', actual: '0.2.1-rc.5' },
+      { packageName: '@deepseek-ai/dsh-typert-registry', actual: '0.2.1-rc.5' },
+    ], SUPPORTED_HARNESS_VERSIONS)).toEqual({ status: 'SUPPORTED', version: '0.2.1-rc.5' })
+
+    expect(evaluateHarnessVersionAdmission([
+      { packageName: '@deepseek-ai/dsh-tools', actual: '0.2.2-rc.5' },
+      { packageName: '@deepseek-ai/dsh-typert-registry', actual: '0.2.2-rc.5' },
+    ], SUPPORTED_HARNESS_VERSIONS)).toEqual({ status: 'SUPPORTED', version: '0.2.2-rc.5' })
+
+    expect(evaluateHarnessVersionAdmission([
       { packageName: '@deepseek-ai/dsh-invariants', actual: '0.1.6-alpha.1' },
       { packageName: '@deepseek-ai/dsh-typert-registry', actual: '0.1.6-alpha.1' },
     ], SUPPORTED_HARNESS_VERSIONS)).toEqual({
@@ -224,19 +256,16 @@ describe('declared Harness compatibility window', () => {
       scripts?: Record<string, string>
     }
     const expectedRange = SUPPORTED_HARNESS_VERSIONS.join(' || ')
-    // Cordis vendor packages are pinned to the exact graph each verified Harness
-    // version ships: 0.1.2-0.1.5 ship 4.0.1/4.0.2, and 0.1.7-alpha.2 onward ship
-    // 4.0.4 with loader 1.0.5 and include 1.0.9. Floating ranges let npm mix graphs.
-    expect(packageJson.peerDependencies?.['@deepseek-ai/cordis']).toBe('4.0.1 || 4.0.2 || 4.0.4')
-    expect(packageJson.peerDependencies?.['@deepseek-ai/cordis-plugin-loader']).toBe('1.0.2 || 1.0.3 || 1.0.5')
-    expect(packageJson.peerDependencies?.['@deepseek-ai/cordis-plugin-include']).toBe('1.0.6 || 1.0.7 || 1.0.9')
+    expect(packageJson.peerDependencies?.['@deepseek-ai/cordis']).toBe('^4.0.1')
+    expect(packageJson.peerDependencies?.['@deepseek-ai/cordis-plugin-loader']).toBe('^1.0.2')
+    expect(packageJson.peerDependencies?.['@deepseek-ai/cordis-plugin-include']).toBe('^1.0.6')
     expect(packageJson.peerDependenciesMeta?.['@deepseek-ai/cordis-plugin-include']?.optional).toBe(true)
+    expect(packageJson.peerDependencies?.['@deepseek-ai/dsh-invariants']).toBeUndefined()
     for (const name of [
       '@deepseek-ai/dsh-agent',
       '@deepseek-ai/dsh-commands',
       '@deepseek-ai/dsh-api-gateway',
       '@deepseek-ai/dsh-home-paths',
-      '@deepseek-ai/dsh-invariants',
       '@deepseek-ai/dsh-llm',
       '@deepseek-ai/dsh-subprocess',
       '@deepseek-ai/dsh-tools',
@@ -263,7 +292,7 @@ describe('harness-compat-matrix discovery', () => {
 
     expect(result.status).toBe(0)
     const matrix = parseMatrix(result.stdout)
-    expect(matrix.include).toHaveLength(40)
+    expect(matrix.include).toHaveLength(55)
 
     const target = matrix.include.filter(lane => lane.track === 'target')
     expect(target.map(lane => lane.harness)).toEqual(Array(6).fill(TARGET_HARNESS_VERSION))
@@ -274,11 +303,28 @@ describe('harness-compat-matrix discovery', () => {
     expect(target.every(lane => lane.ref === `dsh-v${TARGET_HARNESS_VERSION}`)).toBe(true)
     expect(target.every(lane => lane.commit === tagCommit(TARGET_HARNESS_VERSION))).toBe(true)
 
-    for (const version of ['0.1.2-alpha.2', '0.1.2-alpha.3', '0.1.2-alpha.4', '0.1.2-alpha.5', '0.1.2-rc.1', '0.1.3-alpha.1', '0.1.3-alpha.2', '0.1.5-alpha.1', '0.1.5-alpha.2', '0.1.5-rc.1', '0.1.5-rc.2', '0.1.5-rc.3', '0.1.7-alpha.2', '0.1.7-rc.1', '0.1.7-rc.2', '0.2.0-rc.1', '0.2.0-rc.2']) {
+    for (const version of [
+      '0.1.2-alpha.2', '0.1.2-alpha.3', '0.1.2-alpha.4', '0.1.2-alpha.5', '0.1.2-rc.1',
+      '0.1.3-alpha.1', '0.1.3-alpha.2',
+      '0.1.5-alpha.1', '0.1.5-alpha.2', '0.1.5-rc.1', '0.1.5-rc.2', '0.1.5-rc.3',
+      '0.1.7-alpha.2', '0.1.7-rc.1', '0.1.7-rc.2',
+      '0.2.0-rc.1', '0.2.0-rc.2',
+      '0.2.1-rc.1', '0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-rc.4', '0.2.1-rc.5',
+    ]) {
       const lanes = matrix.include.filter(lane => lane.harness === version)
       expect(lanes.map(lane => lane.track)).toEqual(['supported', 'supported'])
       expect(lanes.map(lane => lane.os)).toEqual(['ubuntu-latest', 'ubuntu-latest'])
       expect(lanes.map(lane => lane.node)).toEqual(['22', '24'])
+      expect(lanes.every(lane => lane.ref === `dsh-v${version}`)).toBe(true)
+      expect(lanes.every(lane => lane.commit === tagCommit(version))).toBe(true)
+    }
+
+    // Harness >= 0.2.2-alpha.2 declares engines.node >= 24.9.0 and runs on Node 24 only.
+    for (const version of ['0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5']) {
+      const lanes = matrix.include.filter(lane => lane.harness === version)
+      expect(lanes.map(lane => lane.track)).toEqual(['supported'])
+      expect(lanes.map(lane => lane.os)).toEqual(['ubuntu-latest'])
+      expect(lanes.map(lane => lane.node)).toEqual(['24'])
       expect(lanes.every(lane => lane.ref === `dsh-v${version}`)).toBe(true)
       expect(lanes.every(lane => lane.commit === tagCommit(version))).toBe(true)
     }
@@ -294,54 +340,69 @@ describe('harness-compat-matrix discovery', () => {
 
     expect(result.status).toBe(0)
     const matrix = parseMatrix(result.stdout)
-    expect(matrix.include).toHaveLength(40)
+    expect(matrix.include).toHaveLength(55)
     const alpha4 = matrix.include.filter(lane => lane.harness === '0.1.2-alpha.4')
     expect(alpha4).toHaveLength(2)
     expect(alpha4.every(lane => lane.commit === '63'.padStart(40, '0'))).toBe(true)
   })
 
-  it('admits a newly published Harness tag into verification automatically', () => {
-    const result = runMatrix(['--tags-file', publishedTagsFixture(['0.2.1-alpha.1'])])
+  it('admits a newly published Harness tag into verification automatically on Node 24 for >=0.2.2-alpha.2', () => {
+    const result = runMatrix(['--tags-file', publishedTagsFixture(['0.2.3-alpha.1'])])
 
     expect(result.status).toBe(0)
     const matrix = parseMatrix(result.stdout)
-    expect(matrix.include).toHaveLength(42)
+    expect(matrix.include).toHaveLength(56)
     const recent = matrix.include.filter(lane => lane.track === 'recent')
-    expect(recent).toHaveLength(2)
-    expect(recent.every(lane => lane.harness === '0.2.1-alpha.1')).toBe(true)
-    expect(new Set(recent.map(lane => lane.node))).toEqual(new Set(['22', '24']))
+    expect(recent).toHaveLength(1)
+    expect(recent.every(lane => lane.harness === '0.2.3-alpha.1')).toBe(true)
+    expect(new Set(recent.map(lane => lane.node))).toEqual(new Set(['24']))
   })
 
   it('ranks a final release above prereleases when selecting recent versions', () => {
-    const result = runMatrix(['--tags-file', publishedTagsFixture(['0.2.0'])])
+    const result = runMatrix(['--tags-file', publishedTagsFixture(['0.2.2'])])
 
     expect(result.status).toBe(0)
     const matrix = parseMatrix(result.stdout)
     const recent = matrix.include.filter(lane => lane.track === 'recent')
-    expect(recent).toHaveLength(2)
-    expect(recent.every(lane => lane.harness === '0.2.0')).toBe(true)
+    expect(recent).toHaveLength(1)
+    expect(recent.every(lane => lane.harness === '0.2.2')).toBe(true)
+    expect(new Set(recent.map(lane => lane.node))).toEqual(new Set(['24']))
     // 0.1.2-alpha.2 stays covered through the declared supported set even
     // though it fell out of the three most recent tags.
     expect(matrix.include.filter(lane => lane.harness === '0.1.2-alpha.2')).toHaveLength(2)
   })
 
-  it('runs a manual debugging ref across the full primary lane set', () => {
-    const result = runMatrix([
+  it('runs a manual debugging ref across the full primary lane set (Node 24 only for >=0.2.2-alpha.2)', () => {
+    const legacy = runMatrix([
       '--tags-file',
       publishedTagsFixture(),
       '--ref',
       'dsh-v0.1.2-alpha.4',
     ])
 
-    expect(result.status).toBe(0)
-    const lanes = parseMatrix(result.stdout).include
-    expect(lanes).toHaveLength(6)
-    expect(new Set(lanes.map(lane => lane.track))).toEqual(new Set(['manual']))
-    expect(lanes.every(lane => lane.harness === '0.1.2-alpha.4')).toBe(true)
-    expect(new Set(lanes.map(lane => lane.os))).toEqual(
+    expect(legacy.status).toBe(0)
+    const legacyLanes = parseMatrix(legacy.stdout).include
+    expect(legacyLanes).toHaveLength(6)
+    expect(new Set(legacyLanes.map(lane => lane.track))).toEqual(new Set(['manual']))
+    expect(legacyLanes.every(lane => lane.harness === '0.1.2-alpha.4')).toBe(true)
+    expect(new Set(legacyLanes.map(lane => lane.os))).toEqual(
       new Set(['ubuntu-latest', 'macos-latest', 'windows-latest']),
     )
-    expect(new Set(lanes.map(lane => lane.node))).toEqual(new Set(['22', '24']))
+    expect(new Set(legacyLanes.map(lane => lane.node))).toEqual(new Set(['22', '24']))
+
+    const v022 = runMatrix([
+      '--tags-file',
+      publishedTagsFixture(),
+      '--ref',
+      'dsh-v0.2.2-rc.5',
+    ])
+    expect(v022.status).toBe(0)
+    const v022Lanes = parseMatrix(v022.stdout).include
+    expect(v022Lanes).toHaveLength(3)
+    expect(new Set(v022Lanes.map(lane => lane.os))).toEqual(
+      new Set(['ubuntu-latest', 'macos-latest', 'windows-latest']),
+    )
+    expect(new Set(v022Lanes.map(lane => lane.node))).toEqual(new Set(['24']))
   })
 
   it('fails closed when fewer than three verifiable tags exist', () => {

@@ -153,8 +153,8 @@ describe('public conformance module', () => {
     })
     expect(manifest.files).toEqual(expect.arrayContaining([
       'lib/conformance.js',
-      'lib/types/conformance.d.ts',
-      'lib/types/conformance.d.ts.map',
+      'lib/types/**/*.d.ts',
+      'lib/types/**/*.d.ts.map',
     ]))
   })
 })

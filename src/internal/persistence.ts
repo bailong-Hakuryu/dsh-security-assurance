@@ -1466,6 +1466,7 @@ async function migrateSchemaStep(
 async function openDatabase(path: string, now: () => string): Promise<DatabaseSync> {
   const db = new DatabaseSync(path)
   try {
+    db.exec('PRAGMA busy_timeout = 5000')
     db.exec('PRAGMA foreign_keys = ON')
     const applicationId = integerPragma(db, 'application_id')
     const userVersion = integerPragma(db, 'user_version')
@@ -1483,7 +1484,9 @@ async function openDatabase(path: string, now: () => string): Promise<DatabaseSy
         installSchema(db)
         db.exec('COMMIT')
       } catch (error) {
-        db.exec('ROLLBACK')
+        if (db.isTransaction) {
+          try { db.exec('ROLLBACK') } catch { /* ignore */ }
+        }
         throw error
       }
     } else if (applicationId !== APPLICATION_ID) {
@@ -1632,7 +1635,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return receipt
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -1697,7 +1700,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return receipt
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -1761,7 +1764,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return receipt
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -1787,6 +1790,49 @@ export class SecurityPersistence {
           canonicalRoot: row.canonical_root,
           snapshot: repositorySnapshotV1Schema.parse(JSON.parse(row.snapshot_json)),
         }
+  }
+
+  resolveRepositoryByCanonicalRoot(canonicalRoot: string): RegisteredRepositoryResolution | undefined {
+    this.requireOpen()
+    const row = this.db.prepare(`
+      SELECT canonical_root, snapshot_json FROM repositories WHERE canonical_root = ?
+    `).get(canonicalRoot) as { readonly canonical_root: string; readonly snapshot_json: string } | undefined
+    return row === undefined
+      ? undefined
+      : {
+          canonicalRoot: row.canonical_root,
+          snapshot: repositorySnapshotV1Schema.parse(JSON.parse(row.snapshot_json)),
+        }
+  }
+
+  findAssessmentStartAuthorityKind(assessmentId: AssessmentId): string | undefined {
+    this.requireOpen()
+    const row = this.db.prepare(`
+      SELECT authority_kind FROM idempotency_records
+      WHERE operation = 'start_assessment'
+        AND json_extract(receipt_json, '$.assessmentId') = ?
+      LIMIT 1
+    `).get(assessmentId) as { readonly authority_kind?: unknown } | undefined
+    return typeof row?.authority_kind === 'string' ? row.authority_kind : undefined
+  }
+
+  listResolvedRiskDecisionAssessmentIds(): readonly AssessmentId[] {
+    this.requireOpen()
+    const rows = this.db.prepare(`
+      SELECT assessment_id, snapshot_json FROM assessments
+      WHERE state = 'BLOCKED' ORDER BY rowid
+    `).all() as unknown as readonly {
+      readonly assessment_id: AssessmentId
+      readonly snapshot_json: string
+    }[]
+    const resolved: AssessmentId[] = []
+    for (const row of rows) {
+      const record = internalAssessmentRecordV1Schema.parse(JSON.parse(row.snapshot_json))
+      if (record.riskDecisionWindow?.state === 'RESOLVED') {
+        resolved.push(row.assessment_id)
+      }
+    }
+    return resolved
   }
 
   findAssessmentStartReplay(input: Pick<
@@ -1944,7 +1990,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return receipt
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -2231,7 +2277,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return attempt
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -2415,7 +2461,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return admitted
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -2566,7 +2612,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return Object.freeze({ contribution, link })
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -2803,7 +2849,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return Object.freeze({ state: 'ADMITTED', batch })
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -2976,7 +3022,7 @@ export class SecurityPersistence {
         resolution,
       })
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -3106,7 +3152,7 @@ export class SecurityPersistence {
         outcome,
       })
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -3357,7 +3403,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return completed
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -3507,7 +3553,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return failed
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -3694,7 +3740,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return link
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -3735,7 +3781,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return running
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -3834,7 +3880,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return receipt
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -3924,7 +3970,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return receipt
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -4041,7 +4087,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return canceled
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -4086,7 +4132,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return sealed
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -4139,7 +4185,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return blocked
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -4207,6 +4253,7 @@ export class SecurityPersistence {
       const existing = current?.riskDecisions.find(
         decision => decision.finding.recordId === request.finding.recordId,
       )
+      const recordedAt = this.now()
       const completingCriticalDualAuthority = existing !== undefined
         && existing.authorizationMode === 'CRITICAL_DUAL_AUTHORITY'
         && existing.resolution === 'PENDING_DUAL_AUTHORITY'
@@ -4234,7 +4281,6 @@ export class SecurityPersistence {
       ) {
         throw new SecurityPersistenceError('revision_conflict', 'Risk Decision Window does not admit this decision')
       }
-      const recordedAt = this.now()
       const decisionMaker = {
         kind: input.authorityKind,
         principalId: input.principalId,
@@ -4358,7 +4404,7 @@ export class SecurityPersistence {
       this.db.exec('COMMIT')
       return receipt
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -4382,9 +4428,41 @@ export class SecurityPersistence {
         return undefined
       }
       const committedAt = this.now()
+      const targetRevision = current.assessmentRevision + 1
+      const runningAttemptRows = this.db.prepare(`
+        SELECT * FROM role_attempts
+        WHERE assessment_id = ? AND state = 'RUNNING'
+        ORDER BY attempt_id, generation
+      `).all(assessmentId) as unknown as readonly RoleAttemptRow[]
+      const failedAttempts = runningAttemptRows.map((row) => {
+        const currentAttempt = this.parseRoleAttemptRow(row)
+        return failRoleAttemptV1({
+          current: currentAttempt,
+          assessmentRevision: targetRevision,
+          failedAt: committedAt,
+          failureCode,
+          usage: {
+            requestsUsed: currentAttempt.budget.requestsUsed,
+            tokensUsed: currentAttempt.budget.tokensUsed,
+          },
+          evidenceCount: currentAttempt.evidenceCount,
+          candidateCount: currentAttempt.candidateCount,
+          milestones: currentAttempt.milestones,
+        })
+      })
+      const roleCards = [...current.roleCards]
+      for (const attempt of failedAttempts) {
+        const cardIndex = roleCards.findIndex(card => (
+          card.attempt.attemptId === attempt.attemptId
+          && card.attempt.lifecycleState === 'RUNNING'
+        ))
+        if (cardIndex >= 0) {
+          roleCards[cardIndex] = projectRoleAttemptCardV1(attempt)
+        }
+      }
       const blocked = internalAssessmentRecordV1Schema.parse({
         ...current,
-        assessmentRevision: current.assessmentRevision + 1,
+        assessmentRevision: targetRevision,
         state: 'BLOCKED',
         failureCode,
         blockingAttempt: {
@@ -4394,13 +4472,35 @@ export class SecurityPersistence {
             ? 'INTERRUPTED'
             : 'FAILED',
         },
+        roleCards,
         updatedAt: committedAt,
       })
       this.commitAssessmentRevision(blocked, 'assessment_blocked', committedAt)
+      if (failedAttempts.length > 0) {
+        const update = this.db.prepare(`
+          UPDATE role_attempts
+          SET assessment_revision = ?, state = ?, record_digest = ?, record_json = ?, updated_at = ?
+          WHERE assessment_id = ? AND attempt_id = ? AND generation = ?
+            AND state = 'RUNNING' AND fence_digest = ?
+        `)
+        for (const attempt of failedAttempts) {
+          update.run(
+            attempt.assessmentRevision,
+            attempt.lifecycleState,
+            attempt.recordDigest.value,
+            canonicalJson(attempt),
+            committedAt,
+            attempt.assessmentId,
+            attempt.attemptId,
+            attempt.generation,
+            attempt.fenceDigest.value,
+          )
+        }
+      }
       this.db.exec('COMMIT')
       return blocked
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.rollbackIfActive()
       throw error
     }
   }
@@ -5062,6 +5162,15 @@ export class SecurityPersistence {
     if (this.closed) throw new SecurityPersistenceError('corrupt_database', 'Security Persistence is closed')
   }
 
+  private rollbackIfActive(): void {
+    if (this.closed || !this.db.isTransaction) return
+    try {
+      this.db.exec('ROLLBACK')
+    } catch {
+      // Preserve the original failure if SQLite already auto-rolled back.
+    }
+  }
+
   private findReplay(
     principalId: string,
     authorityKind: string,
@@ -5163,6 +5272,8 @@ export async function openSecurityPersistence(
   const database = await openDatabase(options.databasePath, now)
   try {
     await chmod(options.databasePath, 0o600)
+    await chmod(`${options.databasePath}-wal`, 0o600).catch(() => undefined)
+    await chmod(`${options.databasePath}-shm`, 0o600).catch(() => undefined)
   } catch (error) {
     database.close()
     throw error

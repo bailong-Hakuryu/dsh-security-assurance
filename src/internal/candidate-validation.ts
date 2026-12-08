@@ -479,33 +479,71 @@ const NPM_AUDIT_NEGATIVE_CONTROLS = [
   'candidate-evidence-binding',
 ] as const
 
+function hasDuplicateJsonKey(text: string): boolean {
+  type Frame = { readonly kind: 'OBJECT' | 'ARRAY'; readonly keys: Set<string> }
+  const stack: Frame[] = []
+  for (let index = 0; index < text.length;) {
+    const character = text[index]
+    if (character === '{' || character === '[') {
+      stack.push({ kind: character === '{' ? 'OBJECT' : 'ARRAY', keys: new Set() })
+      index += 1
+      continue
+    }
+    if (character === '}' || character === ']') {
+      stack.pop()
+      index += 1
+      continue
+    }
+    if (character !== '"') {
+      index += 1
+      continue
+    }
+    const start = index
+    index += 1
+    let escaped = false
+    while (index < text.length) {
+      const current = text[index++]!
+      if (escaped) escaped = false
+      else if (current === '\\') escaped = true
+      else if (current === '"') break
+    }
+    const token = text.slice(start, index)
+    let cursor = index
+    while (/\s/u.test(text[cursor] ?? '')) cursor += 1
+    const frame = stack.at(-1)
+    if (text[cursor] !== ':' || frame?.kind !== 'OBJECT') continue
+    try {
+      const key: unknown = JSON.parse(token)
+      if (typeof key === 'string') {
+        if (frame.keys.has(key)) return true
+        frame.keys.add(key)
+      }
+    } catch {
+      continue
+    }
+  }
+  return false
+}
+
 function npmAuditReportIndex(slice: VerifiedSubjectTextSliceV1): {
   readonly auditReportVersion: number | null
   readonly pointers: readonly string[]
 } | undefined {
+  if (hasDuplicateJsonKey(slice.text)) return undefined
   try {
     const parsed: unknown = JSON.parse(slice.text)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
     const record = parsed as Record<string, unknown>
     const auditReportVersion = record.auditReportVersion
-    if (
-      auditReportVersion !== undefined
-      && (typeof auditReportVersion !== 'number'
-        || !Number.isInteger(auditReportVersion)
-        || auditReportVersion < 1
-        || auditReportVersion > 16)
-    ) return undefined
+    if (auditReportVersion !== 2) return undefined
     const vulnerabilities = record.vulnerabilities
-    if (vulnerabilities === undefined) {
-      return { auditReportVersion: auditReportVersion ?? null, pointers: [] }
-    }
     if (
       typeof vulnerabilities !== 'object'
       || vulnerabilities === null
       || Array.isArray(vulnerabilities)
     ) return undefined
     return {
-      auditReportVersion: auditReportVersion ?? null,
+      auditReportVersion,
       pointers: Object.keys(vulnerabilities).sort().map(key => (
         `/vulnerabilities/${escapeJsonPointerSegment(key)}`
       )),
@@ -745,10 +783,18 @@ function validateNpmAuditCandidate(
       ))
     : undefined
   const parsedEvidence = npmAuditReportEvidenceV1Schema.safeParse(referencedEvidence?.value)
-  const evidenceEntry = parsedEvidence.success
-    ? parsedEvidence.data.entries.find(entry => entry.candidateId === candidate.candidateId)
-    : undefined
+  const matchingEntries = parsedEvidence.success
+    ? parsedEvidence.data.entries.filter(entry => entry.candidateId === candidate.candidateId)
+    : []
+  const evidenceEntry = matchingEntries.length === 1 ? matchingEntries[0] : undefined
+  const producerMatchesBuiltin = canonicalJson(input.portfolioEntry.descriptor)
+    === canonicalJson(NPM_AUDIT_DESCRIPTOR)
+    && input.portfolioEntry.qualification !== null
+    && input.portfolioEntry.qualification.qualificationId === NPM_AUDIT_QUALIFICATION.qualificationId
+    && canonicalJson(input.portfolioEntry.qualification.qualificationDigest)
+      === canonicalJson(NPM_AUDIT_QUALIFICATION.qualificationDigest)
   const evidenceBound = parsedEvidence.success
+    && producerMatchesBuiltin
     && sourceSlice !== undefined
     && evidenceEntry !== undefined
     && canonicalJson(parsedEvidence.data.analyzerIdentity)
@@ -786,22 +832,30 @@ function validateNpmAuditCandidate(
           : !observedMatch
             ? 'VALIDATION_EVIDENCE_CONTRADICTS_SUBJECT'
             : null)
+  const admissionValue = evidenceEligible ? {
+    schemaVersion: 1,
+    state: 'ADMITTED',
+    candidateId: candidate.candidateId,
+    producer: input.contribution.analyzerIdentity,
+    subjectDigest: input.contribution.subjectDigest,
+    weaknessClassification: candidate.weaknessClassification,
+    affectedControlId: candidate.affectedControlId,
+    securityClaim: candidate.securityClaim,
+    sourceAnchor: candidate.sourceAnchor,
+    evidenceArtifactIds: candidate.evidenceArtifactIds,
+  } : {
+    schemaVersion: 1,
+    state: 'INELIGIBLE',
+    candidateId: candidate.candidateId,
+    producer: input.contribution.analyzerIdentity,
+    subjectDigest: input.contribution.subjectDigest,
+    reason: unresolvedReason ?? 'VALIDATION_EVIDENCE_INELIGIBLE',
+  }
   const commonEvidence: EvidencePublicationInputV1[] = [{
     artifactId: admissionArtifactId,
     schemaId: 'dsh/security-candidate-admission',
     mediaType: 'application/vnd.dsh.security.candidate-admission+json',
-    value: json({
-      schemaVersion: 1,
-      state: 'ADMITTED',
-      candidateId: candidate.candidateId,
-      producer: input.contribution.analyzerIdentity,
-      subjectDigest: input.contribution.subjectDigest,
-      weaknessClassification: candidate.weaknessClassification,
-      affectedControlId: candidate.affectedControlId,
-      securityClaim: candidate.securityClaim,
-      sourceAnchor: candidate.sourceAnchor,
-      evidenceArtifactIds: candidate.evidenceArtifactIds,
-    }),
+    value: json(admissionValue),
   }, {
     artifactId: resolutionArtifactId,
     schemaId: 'dsh/security-validation-contract-resolution',
@@ -825,10 +879,10 @@ function validateNpmAuditCandidate(
       reason: evidenceEligible ? null : unresolvedReason,
       purpose: 'VALIDATION_EVIDENCE',
       candidateId: candidate.candidateId,
-      securityClaim: candidate.securityClaim,
+      ...(evidenceEligible ? { securityClaim: candidate.securityClaim } : {}),
       contractId: contractResolved ? NPM_AUDIT_VALIDATION_CONTRACT_ID : null,
       subjectDigest: input.contribution.subjectDigest,
-      evidenceArtifactIds: candidate.evidenceArtifactIds,
+      evidenceArtifactIds: evidenceEligible ? candidate.evidenceArtifactIds : [],
       producerEligibility: input.portfolioEntry.eligibility,
       negativeControls: [...NPM_AUDIT_NEGATIVE_CONTROLS],
     }),
@@ -1144,7 +1198,7 @@ function validateGitleaksCandidate(
 function githubActionsWorkflowSlices(
   slices: readonly VerifiedSubjectTextSliceV1[],
 ): readonly VerifiedSubjectTextSliceV1[] {
-  return slices.filter(slice => /^\.github\/workflows\/[^/]+\.ya?ml$/iu.test(slice.path))
+  return slices.filter(slice => /^\.github\/(?:workflows\/[^/]+|actions\/.+\/action)\.ya?ml$/iu.test(slice.path))
 }
 
 function githubActionsContributionMatchesFrozenSubject(

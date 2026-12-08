@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { link, lstat, open, stat, writeFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 
 import type { DigestEnvelopeV1 } from '../digest-envelope.ts'
@@ -24,9 +24,25 @@ export function releaseFileFailure(code: string, message: string): never {
 
 async function git(repository: string, args: readonly string[]): Promise<string> {
   try {
+    const cleanEnv: NodeJS.ProcessEnv = { ...process.env }
+    for (const key of Object.keys(cleanEnv)) {
+      if (key.toUpperCase().startsWith('GIT_')) delete cleanEnv[key]
+    }
+    cleanEnv.GIT_TERMINAL_PROMPT = '0'
+    cleanEnv.GCM_INTERACTIVE = 'Never'
+    cleanEnv.GIT_OPTIONAL_LOCKS = '0'
+    cleanEnv.GIT_CONFIG_NOSYSTEM = '1'
     const result = await executeFile('git', [
       '-c',
       `safe.directory=${repository}`,
+      '-c',
+      'core.fsmonitor=false',
+      '-c',
+      'core.untrackedCache=false',
+      '-c',
+      'diff.external=',
+      '-c',
+      'core.hooksPath=',
       '-C',
       repository,
       ...args,
@@ -34,6 +50,7 @@ async function git(repository: string, args: readonly string[]): Promise<string>
       encoding: 'utf8',
       maxBuffer: 1024 * 1024,
       windowsHide: true,
+      env: cleanEnv,
     })
     return result.stdout
   } catch {
@@ -71,6 +88,59 @@ export async function inspectCleanSourceRevision(repository: string): Promise<st
   return head
 }
 
+export async function readBoundedRegularUtf8File(
+  path: string,
+  maxBytes: number,
+): Promise<string> {
+  const preStatus = await lstat(path)
+  if (preStatus.isSymbolicLink() || !preStatus.isFile() || preStatus.size > maxBytes) {
+    throw new Error('path is not a bounded regular file')
+  }
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  try {
+    const status = await handle.stat()
+    if (!status.isFile() || status.size > maxBytes) {
+      throw new Error('path is not a bounded regular file')
+    }
+    const chunks: Buffer[] = []
+    let total = 0
+    while (total <= maxBytes) {
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - total))
+      const result = await handle.read(chunk, 0, chunk.byteLength, null)
+      if (result.bytesRead === 0) break
+      chunks.push(chunk.subarray(0, result.bytesRead))
+      total += result.bytesRead
+      if (total > maxBytes) throw new Error('file exceeds bounded byte limit')
+    }
+    return Buffer.concat(chunks, total).toString('utf8')
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * Commit one staged file exclusively without overwriting an existing target.
+ * Falls back to atomic `wx` creation when hard links are disallowed (e.g.
+ * restricted Windows sandboxes or non-hardlink filesystems).
+ */
+export async function publishExclusiveFile(
+  stagedFile: string,
+  outputPath: string,
+  content: string | Buffer,
+): Promise<void> {
+  try {
+    await link(stagedFile, outputPath)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'EPERM' && code !== 'EXDEV' && code !== 'ENOTSUP') throw error
+    await writeFile(outputPath, content, {
+      ...(typeof content === 'string' ? { encoding: 'utf8' } : {}),
+      flag: 'wx',
+      mode: 0o600,
+    })
+  }
+}
+
 export async function digestRawFile(
   path: string,
   mediaType: string,
@@ -78,12 +148,34 @@ export async function digestRawFile(
   const hash = createHash('sha256')
   let byteLength = 0
   try {
-    for await (const chunk of createReadStream(path)) {
-      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-      byteLength += bytes.byteLength
-      hash.update(bytes)
+    const preStatus = await lstat(path)
+    if (preStatus.isSymbolicLink() || !preStatus.isFile()) {
+      return releaseFileFailure(
+        'EVIDENCE_FILE_UNAVAILABLE',
+        'A bound release evidence file is unavailable.',
+      )
     }
-  } catch {
+    const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    try {
+      const status = await handle.stat()
+      if (!status.isFile()) {
+        return releaseFileFailure(
+          'EVIDENCE_FILE_UNAVAILABLE',
+          'A bound release evidence file is unavailable.',
+        )
+      }
+      const buffer = Buffer.allocUnsafe(64 * 1024)
+      for (;;) {
+        const result = await handle.read(buffer, 0, buffer.byteLength, null)
+        if (result.bytesRead === 0) break
+        byteLength += result.bytesRead
+        hash.update(buffer.subarray(0, result.bytesRead))
+      }
+    } finally {
+      await handle.close()
+    }
+  } catch (error) {
+    if (error instanceof ReleaseFileBoundaryError) throw error
     return releaseFileFailure(
       'EVIDENCE_FILE_UNAVAILABLE',
       'A bound release evidence file is unavailable.',

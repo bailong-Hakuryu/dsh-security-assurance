@@ -11,14 +11,25 @@ import { canonicalJson, sha256Hex, structuredDigest } from './canonical.ts'
 import { deepFreeze } from './freeze.ts'
 import type { VerifiedSubjectTextSliceV1 } from './subject-freeze.ts'
 
-const INSTALL_LIFECYCLE_NAMES = ['preinstall', 'install', 'postinstall'] as const
+const INSTALL_LIFECYCLE_NAMES = [
+  'preinstall',
+  'install',
+  'postinstall',
+  'prepare',
+  'prepack',
+  'prepublishOnly',
+] as const
+const MAX_SLICES = 256
+const MAX_DIAGNOSTICS = 256
+const MAX_BYTES_READ = 4 * 1024 * 1024
+const MAX_CANDIDATES = 768
 const ANALYZER_METHOD = {
   schemaVersion: 1,
   analyzerId: 'dsh/builtin-node-package-lifecycle',
   analyzerVersion: '1.1.1',
   methodVersion: 'dsh-node-package-lifecycle-policy-v2',
   input: 'all verified package.json text slices inside one immutable Assessment Target',
-  rule: 'preinstall, install, and postinstall script keys with non-empty string values are candidates',
+  rule: 'preinstall, install, postinstall, prepare, prepack, and prepublishOnly script keys with non-empty string values are candidates',
   duplicateKeyScope: 'root scripts property and lifecycle properties directly inside the root scripts object',
   exclusions: 'script bodies are never retained as Evidence',
 }
@@ -77,7 +88,14 @@ const analyzerIdentitySchema = z.strictObject({
 
 const sourceAnchorSchema = z.strictObject({
   path: z.string().min(1).max(1024),
-  jsonPointer: z.enum(['/scripts/preinstall', '/scripts/install', '/scripts/postinstall']),
+  jsonPointer: z.enum([
+    '/scripts/preinstall',
+    '/scripts/install',
+    '/scripts/postinstall',
+    '/scripts/prepare',
+    '/scripts/prepack',
+    '/scripts/prepublishOnly',
+  ]),
   fileDigest: digestEnvelopeV1Schema,
 })
 
@@ -98,7 +116,7 @@ const manifestEvidenceSchema = z.strictObject({
     path: z.string().min(1).max(1024),
     digest: digestEnvelopeV1Schema,
     parseStatus: z.enum(['VALID', 'INVALID']),
-    installLifecycleScripts: z.array(z.enum(INSTALL_LIFECYCLE_NAMES)).max(3),
+    installLifecycleScripts: z.array(z.enum(INSTALL_LIFECYCLE_NAMES)).max(6),
   })).max(256),
 })
 
@@ -123,6 +141,9 @@ export const nodePackageLifecycleAnalyzerContributionV1Schema = z.strictObject({
     'PACKAGE_MANIFEST_INVALID_JSON',
     'PACKAGE_MANIFEST_INVALID_SCRIPTS',
     'PACKAGE_MANIFEST_DUPLICATE_SECURITY_KEY',
+    'PACKAGE_MANIFEST_SLICE_LIMIT',
+    'PACKAGE_MANIFEST_BYTE_LIMIT',
+    'PACKAGE_MANIFEST_CANDIDATE_LIMIT',
   ])).max(256),
   resourceUse: z.strictObject({
     filesRead: z.number().int().nonnegative().max(256),
@@ -262,12 +283,42 @@ export function analyzeNodePackageInstallLifecycle(input: {
     | 'PACKAGE_MANIFEST_INVALID_JSON'
     | 'PACKAGE_MANIFEST_INVALID_SCRIPTS'
     | 'PACKAGE_MANIFEST_DUPLICATE_SECURITY_KEY'
+    | 'PACKAGE_MANIFEST_SLICE_LIMIT'
+    | 'PACKAGE_MANIFEST_BYTE_LIMIT'
+    | 'PACKAGE_MANIFEST_CANDIDATE_LIMIT'
   )[] = []
+  const pushDiagnostic = (
+    code:
+      | 'NO_NODE_PACKAGE_MANIFEST'
+      | 'PACKAGE_MANIFEST_INVALID_JSON'
+      | 'PACKAGE_MANIFEST_INVALID_SCRIPTS'
+      | 'PACKAGE_MANIFEST_DUPLICATE_SECURITY_KEY'
+      | 'PACKAGE_MANIFEST_SLICE_LIMIT'
+      | 'PACKAGE_MANIFEST_BYTE_LIMIT'
+      | 'PACKAGE_MANIFEST_CANDIDATE_LIMIT',
+  ): void => {
+    if (diagnostics.length < MAX_DIAGNOSTICS) diagnostics.push(code)
+  }
 
-  for (const slice of input.slices) {
+  let boundedSliceCount = 0
+  let bytesRead = 0
+  let truncated = false
+  if (input.slices.length > MAX_SLICES) {
+    pushDiagnostic('PACKAGE_MANIFEST_SLICE_LIMIT')
+    truncated = true
+  }
+  for (const slice of input.slices.slice(0, MAX_SLICES)) {
+    const sliceBytes = Buffer.byteLength(slice.text, 'utf8')
+    if (bytesRead + sliceBytes > MAX_BYTES_READ) {
+      pushDiagnostic('PACKAGE_MANIFEST_BYTE_LIMIT')
+      truncated = true
+      break
+    }
+    bytesRead += sliceBytes
+    boundedSliceCount += 1
     const value = jsonObject(slice.text)
     if (value === undefined) {
-      diagnostics.push('PACKAGE_MANIFEST_INVALID_JSON')
+      pushDiagnostic('PACKAGE_MANIFEST_INVALID_JSON')
       manifests.push({
         path: slice.path,
         digest: slice.digest,
@@ -278,7 +329,7 @@ export function analyzeNodePackageInstallLifecycle(input: {
     }
     const scripts = value.scripts
     if (scripts !== undefined && (typeof scripts !== 'object' || scripts === null || Array.isArray(scripts))) {
-      diagnostics.push('PACKAGE_MANIFEST_INVALID_SCRIPTS')
+      pushDiagnostic('PACKAGE_MANIFEST_INVALID_SCRIPTS')
       manifests.push({
         path: slice.path,
         digest: slice.digest,
@@ -289,13 +340,13 @@ export function analyzeNodePackageInstallLifecycle(input: {
     }
     const scriptRecord = scripts as Record<string, unknown> | undefined
     const duplicateSecurityKey = hasDuplicateSecurityKey(slice.text)
-    if (duplicateSecurityKey) diagnostics.push('PACKAGE_MANIFEST_DUPLICATE_SECURITY_KEY')
+    if (duplicateSecurityKey) pushDiagnostic('PACKAGE_MANIFEST_DUPLICATE_SECURITY_KEY')
     const malformedLifecycle = INSTALL_LIFECYCLE_NAMES.some(name => (
       scriptRecord !== undefined
       && Object.hasOwn(scriptRecord, name)
       && typeof scriptRecord[name] !== 'string'
     ))
-    if (malformedLifecycle) diagnostics.push('PACKAGE_MANIFEST_INVALID_SCRIPTS')
+    if (malformedLifecycle) pushDiagnostic('PACKAGE_MANIFEST_INVALID_SCRIPTS')
     const present = INSTALL_LIFECYCLE_NAMES.filter(name => (
       scriptRecord !== undefined
       && Object.hasOwn(scriptRecord, name)
@@ -308,9 +359,16 @@ export function analyzeNodePackageInstallLifecycle(input: {
       parseStatus: malformedLifecycle || duplicateSecurityKey ? 'INVALID' : 'VALID',
       installLifecycleScripts: present,
     })
-    for (const name of present) candidateInputs.push({ path: slice.path, digest: slice.digest, name })
+    for (const name of present) {
+      if (candidateInputs.length >= MAX_CANDIDATES) {
+        pushDiagnostic('PACKAGE_MANIFEST_CANDIDATE_LIMIT')
+        truncated = true
+        break
+      }
+      candidateInputs.push({ path: slice.path, digest: slice.digest, name })
+    }
   }
-  if (input.slices.length === 0) diagnostics.push('NO_NODE_PACKAGE_MANIFEST')
+  if (input.slices.length === 0) pushDiagnostic('NO_NODE_PACKAGE_MANIFEST')
 
   const manifestEvidenceValue = manifestEvidenceSchema.parse({
     schemaVersion: 1,
@@ -322,7 +380,7 @@ export function analyzeNodePackageInstallLifecycle(input: {
     'application/vnd.dsh.security.node-package-manifest-evidence+json',
     manifestEvidenceValue,
   )
-  const complete = input.slices.length > 0 && diagnostics.length === 0
+  const complete = input.slices.length > 0 && !truncated && diagnostics.length === 0
   const contribution = nodePackageLifecycleAnalyzerContributionV1Schema.parse({
     schemaVersion: 1,
     analyzerIdentity: analyzerIdentity(),
@@ -360,8 +418,8 @@ export function analyzeNodePackageInstallLifecycle(input: {
     },
     diagnostics,
     resourceUse: {
-      filesRead: input.slices.length,
-      bytesRead: input.slices.reduce((sum, slice) => sum + Buffer.byteLength(slice.text, 'utf8'), 0),
+      filesRead: boundedSliceCount,
+      bytesRead,
     },
   })
   return deepFreeze(contribution)

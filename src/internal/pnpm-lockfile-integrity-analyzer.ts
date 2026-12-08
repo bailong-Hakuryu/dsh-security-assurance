@@ -169,6 +169,7 @@ interface ParsedManifest {
   readonly packageManager: string | undefined
   readonly sections: Readonly<Record<DependencySection, Readonly<Record<string, string>>>>
   readonly dependencyCount: number
+  readonly hasUnsupportedPnpmFeature: boolean
 }
 
 interface ParsedLockfile {
@@ -176,6 +177,7 @@ interface ParsedLockfile {
   readonly importerMatchesManifest: boolean
   readonly packageResolutionCount: number
   readonly missingIntegrityCount: number
+  readonly hasUnsupportedFeature: boolean
 }
 
 interface DetectedViolation {
@@ -310,22 +312,78 @@ function parseManifest(text: string): ParsedManifest | undefined {
     sections[sectionName] = section as Record<string, string>
     dependencyCount += Object.keys(section).length
   }
-  return { packageManager: manifest.packageManager, sections, dependencyCount }
+  const pnpmConfig = manifest.pnpm === undefined ? undefined : record(manifest.pnpm)
+  const hasUnsupportedPnpmFeature = (
+    pnpmConfig !== undefined && (
+      (pnpmConfig.overrides !== undefined && Object.keys(record(pnpmConfig.overrides) ?? {}).length > 0)
+      || (pnpmConfig.patchedDependencies !== undefined
+        && Object.keys(record(pnpmConfig.patchedDependencies) ?? {}).length > 0)
+    )
+  ) || (manifest.workspaces !== undefined)
+  return {
+    packageManager: manifest.packageManager,
+    sections,
+    dependencyCount: Math.min(dependencyCount, 65_536),
+    hasUnsupportedPnpmFeature,
+  }
+}
+
+const UNSAFE_LOCKED_VERSION_PREFIXES = [
+  'link:',
+  'file:',
+  'http:',
+  'https:',
+  'git:',
+  'git+',
+  'github:',
+  'workspace:',
+] as const
+
+function lockedVersionBase(version: string): string {
+  const peerSuffix = version.indexOf('(')
+  return peerSuffix > 0 ? version.slice(0, peerSuffix) : version
 }
 
 function sectionMatches(
   manifestSection: Readonly<Record<string, string>>,
   lockSectionValue: unknown,
-): boolean {
+  packages: JsonRecord,
+): { readonly matches: boolean; readonly unresolvedCount: number } {
   const lockSection = lockSectionValue === undefined ? {} : record(lockSectionValue)
-  if (lockSection === undefined) return false
+  if (lockSection === undefined) return { matches: false, unresolvedCount: 0 }
   const manifestNames = Object.keys(manifestSection).sort()
   const lockNames = Object.keys(lockSection).sort()
-  if (canonicalJson(manifestNames) !== canonicalJson(lockNames)) return false
-  return manifestNames.every(name => {
+  if (canonicalJson(manifestNames) !== canonicalJson(lockNames)) {
+    return { matches: false, unresolvedCount: 0 }
+  }
+  let unresolvedCount = 0
+  for (const name of manifestNames) {
     const locked = record(lockSection[name])
-    return locked !== undefined && locked.specifier === manifestSection[name]
-  })
+    if (
+      locked === undefined
+      || locked.specifier !== manifestSection[name]
+      || typeof locked.version !== 'string'
+      || locked.version.trim().length === 0
+    ) {
+      return { matches: false, unresolvedCount }
+    }
+    const lowerVersion = locked.version.toLowerCase()
+    if (UNSAFE_LOCKED_VERSION_PREFIXES.some(prefix => lowerVersion.startsWith(prefix))) {
+      unresolvedCount += 1
+      continue
+    }
+    const baseVersion = lockedVersionBase(locked.version)
+    const directKey = `${name}@${baseVersion}`
+    const fullKey = `${name}@${locked.version}`
+    const hasResolvedPackage = Object.hasOwn(packages, directKey)
+      || Object.hasOwn(packages, fullKey)
+      || Object.hasOwn(packages, baseVersion)
+      || Object.hasOwn(packages, locked.version)
+    if (!hasResolvedPackage) {
+      unresolvedCount += 1
+    }
+  }
+  return { matches: true, unresolvedCount }
 }
 
 function parseLockfile(text: string, manifest: ParsedManifest): ParsedLockfile | undefined {
@@ -376,24 +434,46 @@ function parseLockfile(text: string, manifest: ParsedManifest): ParsedLockfile |
   const importers = record(lockfile.importers)
   const rootImporter = record(importers?.['.'])
   const packages = lockfile.packages === undefined ? {} : record(lockfile.packages)
-  if (rootImporter === undefined || packages === undefined) return undefined
-  const importerMatchesManifest = DEPENDENCY_SECTIONS.every(section => (
-    sectionMatches(manifest.sections[section], rootImporter[section])
-  ))
+  if (importers === undefined || rootImporter === undefined || packages === undefined) return undefined
+  const hasUnsupportedFeature = manifest.hasUnsupportedPnpmFeature
+    || Object.keys(importers).some(key => key !== '.')
+    || (lockfile.overrides !== undefined && Object.keys(record(lockfile.overrides) ?? {}).length > 0)
+    || lockfile.catalog !== undefined
+    || lockfile.catalogs !== undefined
+    || (lockfile.patchedDependencies !== undefined
+      && Object.keys(record(lockfile.patchedDependencies) ?? {}).length > 0)
+  let importerMatchesManifest = true
   let missingIntegrityCount = 0
+  for (const section of DEPENDENCY_SECTIONS) {
+    const check = sectionMatches(manifest.sections[section], rootImporter[section], packages)
+    if (!check.matches) importerMatchesManifest = false
+    missingIntegrityCount += check.unresolvedCount
+  }
   for (const packageValue of Object.values(packages)) {
     const packageRecord = record(packageValue)
     if (packageRecord === undefined) return undefined
     const resolution = record(packageRecord.resolution)
-    if (resolution === undefined || typeof resolution.integrity !== 'string' || !validSriDigest(resolution.integrity)) {
+    const untrustedTarball = resolution !== undefined
+      && resolution.tarball !== undefined
+      && (typeof resolution.tarball !== 'string' || !/^https:\/\//iu.test(resolution.tarball))
+    const untrustedType = resolution !== undefined
+      && (resolution.type === 'directory' || resolution.type === 'git')
+    if (
+      resolution === undefined
+      || untrustedTarball
+      || untrustedType
+      || typeof resolution.integrity !== 'string'
+      || !validSriDigest(resolution.integrity)
+    ) {
       missingIntegrityCount += 1
     }
   }
   return {
     version,
     importerMatchesManifest,
-    packageResolutionCount: Object.keys(packages).length,
-    missingIntegrityCount,
+    packageResolutionCount: Math.min(Object.keys(packages).length, 1_000_000),
+    missingIntegrityCount: Math.min(missingIntegrityCount, 1_000_000),
+    hasUnsupportedFeature,
   }
 }
 
@@ -485,7 +565,10 @@ export function analyzePnpmLockfileIntegrity(input: {
     if (parsedLockfile === undefined) {
       diagnostics.add('PNPM_LOCKFILE_INVALID')
       incomplete = true
-    } else if (parsedLockfile.version !== '9.0' && parsedLockfile.version !== '9') {
+    } else if (
+      (parsedLockfile.version !== '9.0' && parsedLockfile.version !== '9')
+      || parsedLockfile.hasUnsupportedFeature
+    ) {
       diagnostics.add('PNPM_LOCKFILE_VERSION_UNSUPPORTED')
       incomplete = true
     } else {
@@ -550,7 +633,8 @@ export function analyzePnpmLockfileIntegrity(input: {
             ? 'UNSUPPORTED'
             : parsedLockfile === undefined
               ? 'INVALID'
-            : parsedLockfile.version === '9.0' || parsedLockfile.version === '9'
+            : (parsedLockfile.version === '9.0' || parsedLockfile.version === '9')
+                && !parsedLockfile.hasUnsupportedFeature
               ? 'VALID'
               : 'UNSUPPORTED',
           lockfileVersion: parsedLockfile?.version ?? null,

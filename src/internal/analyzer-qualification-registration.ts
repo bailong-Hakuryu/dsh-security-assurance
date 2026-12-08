@@ -8,7 +8,7 @@ import type {
  * shared by independently bundled trusted entries without widening the public
  * Security Service Interface.
  */
-export const REGISTER_ANALYZER_QUALIFICATION = Symbol.for(
+export const REGISTER_ANALYZER_QUALIFICATION = Symbol(
   'dsh-security-assurance/internal/register-analyzer-qualification/v1',
 )
 

@@ -291,12 +291,6 @@ async function configureReferenceHost() {
           platform: ${process.platform}
           deliveryDestinationIds:
             - ${deliveryDestinationId}
-
-- id: dsh-security-assurance-control-plane-provider
-  disabled: true
-
-- id: dsh-security-assurance-invariant
-  disabled: true
 `.trimStart()
   await writeFile(profilePatch, config, 'utf8')
 }

@@ -2567,7 +2567,7 @@ function triggerExportDownload(download: ExportDownloadV1, bytes: Uint8Array): v
     anchor.click()
   } finally {
     anchor.remove()
-    globalThis.setTimeout(() => { globalThis.URL.revokeObjectURL(objectUrl) }, 0)
+    globalThis.setTimeout(() => { globalThis.URL.revokeObjectURL(objectUrl) }, 10_000)
   }
 }
 

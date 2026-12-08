@@ -416,7 +416,9 @@ function analyzerEvidenceIsEligible(
     const lifecycleName = candidate.sourceAnchor.jsonPointer.split('/').at(-1)
     return manifest !== undefined
       && lifecycleName !== undefined
-      && manifest.installLifecycleScripts.includes(lifecycleName as 'preinstall' | 'install' | 'postinstall')
+      && manifest.installLifecycleScripts.includes(
+        lifecycleName as 'preinstall' | 'install' | 'postinstall' | 'prepare' | 'prepack' | 'prepublishOnly',
+      )
   })
 }
 

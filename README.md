@@ -30,10 +30,10 @@ Service 先解析授权 Catalog 选择并冻结完整 Subject，再把已验证 
 
 ### 当前版本
 
-- 版本：<code>0.1.0-rc.17</code>
+- 版本：<code>0.1.0-rc.18</code>
 - 状态：Release Candidate（预发布版）
-- 适配：DeepSeek Harness <code>0.1.2-alpha.1</code>（主目标）；<code>0.1.2-alpha.2</code> 至 <code>0.1.2-rc.1</code>、<code>0.1.3-alpha.1</code>、<code>0.1.3-alpha.2</code>、<code>0.1.5-alpha.1</code>、<code>0.1.5-alpha.2</code>、<code>0.1.5-rc.1</code>、<code>0.1.5-rc.2</code>、<code>0.1.5-rc.3</code>、<code>0.1.7-alpha.2</code>、<code>0.1.7-rc.1</code>、<code>0.1.7-rc.2</code>、<code>0.2.0-rc.1</code> 与 <code>0.2.0-rc.2</code> 经兼容矩阵验证
-- GitHub：[v0.1.0-rc.17 Release](https://github.com/bailong-Hakuryu/dsh-security-assurance/releases/tag/v0.1.0-rc.17)
+- 适配：DeepSeek Harness <code>0.1.2-alpha.1</code>（主目标）至 <code>0.2.0-rc.2</code>、<code>0.2.1-rc.1</code> 至 <code>0.2.1-rc.5</code>，以及 <code>0.2.2-rc.1</code> 至 <code>0.2.2-rc.5</code>（<code>0.2.2+</code> 需 Node <code>>=24.9.0</code>）
+- GitHub：[v0.1.0-rc.18 Release](https://github.com/bailong-Hakuryu/dsh-security-assurance/releases/tag/v0.1.0-rc.18)
 
 ### 支持范围
 
@@ -51,8 +51,8 @@ Service 先解析授权 Catalog 选择并冻结完整 Subject，再把已验证 
 | 可选 pnpm 锁文件策略 | <code>security/pnpm-lockfile-integrity</code> |
 | 评估档案 | <code>security/standard</code>（当前唯一已资格化档案）；<code>security/deep</code> 与 Host 自定义档案在独立多轮分析组合落地前 fail closed |
 | 受治理角色目录 | 固定为 <code>threat-modeler</code>、<code>discovery-analyst</code>、<code>validation-analyst</code>、<code>attack-path-analyst</code>、<code>challenge-analyst</code>；每个条目都有版本化摘要谱系并绑定进 Start Preflight，但当前仍无已资格化执行 Provider |
-| Harness 版本 | <code>0.1.2-alpha.1</code>（主）、<code>0.1.2-alpha.2</code>、<code>0.1.2-alpha.3</code>、<code>0.1.2-alpha.4</code>、<code>0.1.2-alpha.5</code>、<code>0.1.2-rc.1</code>、<code>0.1.3-alpha.1</code>、<code>0.1.3-alpha.2</code>、<code>0.1.5-alpha.1</code>、<code>0.1.5-alpha.2</code>、<code>0.1.5-rc.1</code>、<code>0.1.5-rc.2</code>、<code>0.1.5-rc.3</code>、<code>0.1.7-alpha.2</code>、<code>0.1.7-rc.1</code>、<code>0.1.7-rc.2</code>、<code>0.2.0-rc.1</code>、<code>0.2.0-rc.2</code> |
-| Node.js | <code>^22.19.0 \|\| >=24.0.0</code>（CI 覆盖 22 与 24） |
+| Harness 版本 | <code>0.1.2-alpha.1</code>（主）、<code>0.1.2-alpha.2</code> 至 <code>0.2.0-rc.2</code>、<code>0.2.1-rc.1</code> 至 <code>0.2.1-rc.5</code>、<code>0.2.2-rc.1</code> 至 <code>0.2.2-rc.5</code> |
+| Node.js | <code>^22.19.0 \|\| >=24.9.0</code>（Harness <code><0.2.2-alpha.2</code> 覆盖 Node 22 与 24；Harness <code>>=0.2.2-alpha.2</code> 仅在 Node <code>>=24.9.0</code> 运行） |
 | 支持平台 | Windows、Linux、macOS |
 
 评估会先读取当前 Host 注册的 Repository 和 Catalog；只有 Service 返回的精确 ID、模式、Subject、Target、Profile 和强化控制才能用于启动，不允许模型猜测路径或标识符。
@@ -97,25 +97,25 @@ Harness 支持窗口是一个显式的已验证集合：每日 [Harness Compatib
 
 ### 3 分钟最短安装（Harness Web）
 
-兼容 DeepSeek Harness <code>0.1.2-alpha.1</code> 至 <code>0.1.2-rc.1</code>、<code>0.1.3-alpha.1</code>、<code>0.1.3-alpha.2</code>、<code>0.1.5-alpha.1</code>、<code>0.1.5-alpha.2</code>、<code>0.1.5-rc.1</code>、<code>0.1.5-rc.2</code>、<code>0.1.5-rc.3</code>、<code>0.1.7-alpha.2</code>、<code>0.1.7-rc.1</code>、<code>0.1.7-rc.2</code>、<code>0.2.0-rc.1</code> 与 <code>0.2.0-rc.2</code>（显式已验证集合，见上方支持范围），要求 Node.js <code>^22.19.0 || >=24.0.0</code> 和 Harness CLI。将终端当前目录设为要评估的 Git 仓库，然后直接安装 GitHub Release 中已经构建的包：
+兼容 DeepSeek Harness <code>0.1.2-alpha.1</code> 至 <code>0.2.2-rc.5</code>（显式已验证集合，见上方支持范围），要求 Node.js <code>^22.19.0 || >=24.9.0</code>（Harness <code>>=0.2.2-alpha.2</code> 要求 <code>>=24.9.0</code>）和 Harness CLI。将终端当前目录设为要评估的 Git 仓库，然后直接安装 GitHub Release 中已经构建的包：
 
 1. 下载对应 Release 的 tarball。
 2. 在目标仓库目录安装插件并检查最终组合。
 3. 启动 Harness Web，然后运行一个明确的 <code>/security</code> 评估。
 
 ~~~powershell
-dsh plugin --profile web add https://github.com/bailong-Hakuryu/dsh-security-assurance/releases/download/v0.1.0-rc.17/dsh-security-assurance-0.1.0-rc.17.tgz
+dsh plugin --profile web add https://github.com/bailong-Hakuryu/dsh-security-assurance/releases/download/v0.1.0-rc.18/dsh-security-assurance-0.1.0-rc.18.tgz
 dsh --profile web --dump-config
 dsh web
 ~~~
 
-也可以先在 Release 页面下载 <code>dsh-security-assurance-0.1.0-rc.17.tgz</code>，再把上面 URL 换成本地文件的绝对路径。
+也可以先在 Release 页面下载 <code>dsh-security-assurance-0.1.0-rc.18.tgz</code>，再把上面 URL 换成本地文件的绝对路径。
 
-如果还要使用工程 Mission 门禁，请先安装 [Engineering Control Plane](https://github.com/bailong-Hakuryu/dsh-engineering-control-plane/releases/tag/v0.2.2)，再安装本插件：
+如果还要使用工程 Mission 门禁，可按任意顺序同时安装 [Engineering Control Plane](https://github.com/bailong-Hakuryu/dsh-engineering-control-plane/releases/tag/v0.3.0) 与本插件（两插件均支持独立启动与任意安装顺序）：
 
 ~~~powershell
-dsh plugin --profile web add D:\Downloads\dsh-engineering-control-plane-0.2.2.tgz
-dsh plugin --profile web add https://github.com/bailong-Hakuryu/dsh-security-assurance/releases/download/v0.1.0-rc.17/dsh-security-assurance-0.1.0-rc.17.tgz
+dsh plugin --profile web add D:\Downloads\dsh-engineering-control-plane-0.3.0.tgz
+dsh plugin --profile web add https://github.com/bailong-Hakuryu/dsh-security-assurance/releases/download/v0.1.0-rc.18/dsh-security-assurance-0.1.0-rc.18.tgz
 dsh --profile web --dump-config
 dsh web
 ~~~
@@ -272,9 +272,9 @@ pnpm release:handoff -- --input .\release-handoff-input.json --output .\release-
 
 手动 **Release Candidate Evidence** workflow 会要求一个完整的 40 位 Control Plane commit SHA，只打包并绑定一次候选，然后让 Linux、macOS、Windows 下载同一组 tarball 生成三份平台证明；最终收集任务从候选包安装公开 CLI，生成可下载的 <code>release-evidence-index</code>。该 workflow 不执行资格提升、打 tag、创建 Release 或发布 npm。
 
-发布验收还须让同一份保留的候选包分别通过 Harness <code>0.1.5-rc.3</code>、<code>0.1.7-rc.2</code>、<code>0.2.0-rc.1</code> 与 <code>0.2.0-rc.2</code> 的浏览器证明；按宿主版本重新构建后通过兼容矩阵不能代替该检查。生成的 Host 和 Remote 契约同时支持旧版 <code>schema</code> 与新版 <code>create()</code>，共用严格校验器（ADR 0329）。
+发布验收还须让同一份保留的候选包分别通过 Harness <code>0.1.5-rc.3</code>、<code>0.1.7-rc.2</code>、<code>0.2.0-rc.1</code>、<code>0.2.0-rc.2</code> 与最新 <code>0.2.2-rc.5</code> 的浏览器证明；按宿主版本重新构建后通过兼容矩阵不能代替该检查。生成的 Host 和 Remote 契约同时支持旧版 <code>schema</code> 与新版 <code>create()</code>，共用严格校验器（ADR 0329）。
 
-当前开发树包含 88 个测试文件、470 个测试，并由发布门禁统一执行静态检查、类型检查、构建、打包和 Harness Profile smoke。公开 CI 在 Ubuntu、macOS 和 Windows 上从两个 tarball 重建 fresh Profile 并执行 Web 探针；每日兼容矩阵另对全部已声明 Harness 版本执行双插件联合 E2E 与打包安装探针。
+当前开发树包含 128 个测试文件、774 个测试，并由发布门禁统一执行静态检查、类型检查、构建、打包和 Harness Profile smoke。公开 CI 在 Ubuntu、macOS 和 Windows 上从两个 tarball 重建 fresh Profile 并执行 Web 探针；每日兼容矩阵另对全部已声明 Harness 版本执行双插件联合 E2E 与打包安装探针。
 
 完整领域模型见 [CONTEXT.md](CONTEXT.md)，安全政策见 [SECURITY.md](SECURITY.md)，候选版审查见 [SECURITY-REVIEW.md](SECURITY-REVIEW.md)。
 
@@ -299,10 +299,10 @@ The Service resolves an authorized Catalog selection and freezes the complete Su
 
 ## Current release
 
-- Version: <code>0.1.0-rc.17</code>
+- Version: <code>0.1.0-rc.18</code>
 - Status: release candidate
-- Target Harness: <code>0.1.2-alpha.1</code> (primary); <code>0.1.2-alpha.2</code> through <code>0.1.2-rc.1</code>, <code>0.1.3-alpha.1</code>, <code>0.1.3-alpha.2</code>, <code>0.1.5-alpha.1</code>, <code>0.1.5-alpha.2</code>, <code>0.1.5-rc.1</code>, <code>0.1.5-rc.2</code>, <code>0.1.5-rc.3</code>, <code>0.1.7-alpha.2</code>, <code>0.1.7-rc.1</code>, <code>0.1.7-rc.2</code>, <code>0.2.0-rc.1</code>, and <code>0.2.0-rc.2</code> verified by the compatibility matrix
-- Release: [v0.1.0-rc.17](https://github.com/bailong-Hakuryu/dsh-security-assurance/releases/tag/v0.1.0-rc.17)
+- Target Harness: <code>0.1.2-alpha.1</code> (primary) through <code>0.2.0-rc.2</code>, <code>0.2.1-rc.1</code>–<code>0.2.1-rc.5</code>, and <code>0.2.2-rc.1</code>–<code>0.2.2-rc.5</code> (<code>0.2.2+</code> requires Node <code>>=24.9.0</code>)
+- Release: [v0.1.0-rc.18](https://github.com/bailong-Hakuryu/dsh-security-assurance/releases/tag/v0.1.0-rc.18)
 
 ## Support matrix
 
@@ -320,8 +320,8 @@ The Service resolves an authorized Catalog selection and freezes the complete Su
 | Optional pnpm lockfile policy | <code>security/pnpm-lockfile-integrity</code> |
 | Assessment profile | <code>security/standard</code> (the only currently qualified Profile); <code>security/deep</code> and Host-defined Profiles fail closed until their independent multi-pass composition is implemented |
 | Governed role catalog | Fixed to <code>threat-modeler</code>, <code>discovery-analyst</code>, <code>validation-analyst</code>, <code>attack-path-analyst</code>, and <code>challenge-analyst</code>; each entry has versioned digest lineage bound into Start Preflight, but no qualified execution Provider exists yet |
-| Harness versions | <code>0.1.2-alpha.1</code> (primary), <code>0.1.2-alpha.2</code>, <code>0.1.2-alpha.3</code>, <code>0.1.2-alpha.4</code>, <code>0.1.2-alpha.5</code>, <code>0.1.2-rc.1</code>, <code>0.1.3-alpha.1</code>, <code>0.1.3-alpha.2</code>, <code>0.1.5-alpha.1</code>, <code>0.1.5-alpha.2</code>, <code>0.1.5-rc.1</code>, <code>0.1.5-rc.2</code>, <code>0.1.5-rc.3</code>, <code>0.1.7-alpha.2</code>, <code>0.1.7-rc.1</code>, <code>0.1.7-rc.2</code>, <code>0.2.0-rc.1</code>, <code>0.2.0-rc.2</code> |
-| Node.js | <code>^22.19.0 \|\| >=24.0.0</code> (CI covers 22 and 24) |
+| Harness versions | <code>0.1.2-alpha.1</code> (primary), <code>0.1.2-alpha.2</code>–<code>0.2.0-rc.2</code>, <code>0.2.1-rc.1</code>–<code>0.2.1-rc.5</code>, <code>0.2.2-rc.1</code>–<code>0.2.2-rc.5</code> |
+| Node.js | <code>^22.19.0 \|\| >=24.9.0</code> (Node 22 and 24 for Harness <code><0.2.2-alpha.2</code>; Node <code>>=24.9.0</code> for Harness <code>>=0.2.2-alpha.2</code>) |
 | Platforms | Windows, Linux, macOS |
 
 The Service resolves authorized repositories and catalog choices first. Models must use the exact returned identifiers; paths and IDs are never guessed.
@@ -374,21 +374,21 @@ The standalone tool and Workbench catalog remains backward compatible and expose
 
 ## Three-minute install in Harness Web
 
-Compatible with DeepSeek Harness <code>0.1.2-alpha.1</code> through <code>0.1.2-rc.1</code>, <code>0.1.3-alpha.1</code>, <code>0.1.3-alpha.2</code>, <code>0.1.5-alpha.1</code>, <code>0.1.5-alpha.2</code>, <code>0.1.5-rc.1</code>, <code>0.1.5-rc.2</code>, <code>0.1.5-rc.3</code>, <code>0.1.7-alpha.2</code>, <code>0.1.7-rc.1</code>, <code>0.1.7-rc.2</code>, <code>0.2.0-rc.1</code>, and <code>0.2.0-rc.2</code> (an explicit, verified set; see the support matrix above). Requires Node.js <code>^22.19.0 || >=24.0.0</code> and the Harness CLI. Install the prebuilt GitHub Release package directly:
+Compatible with DeepSeek Harness <code>0.1.2-alpha.1</code> through <code>0.2.2-rc.5</code> (an explicit, verified set; see the support matrix above). Requires Node.js <code>^22.19.0 || >=24.9.0</code> (Node <code>>=24.9.0</code> on Harness <code>>=0.2.2-alpha.2</code>) and the Harness CLI. Install the prebuilt GitHub Release package directly:
 
 1. Download the tarball from the matching Release.
 2. Install it from the repository you want to assess and inspect the composed profile.
 3. Start Harness Web and run an explicit <code>/security</code> assessment.
 
 ~~~powershell
-dsh plugin --profile web add https://github.com/bailong-Hakuryu/dsh-security-assurance/releases/download/v0.1.0-rc.17/dsh-security-assurance-0.1.0-rc.17.tgz
+dsh plugin --profile web add https://github.com/bailong-Hakuryu/dsh-security-assurance/releases/download/v0.1.0-rc.18/dsh-security-assurance-0.1.0-rc.18.tgz
 dsh --profile web --dump-config
 dsh web
 ~~~
 
-Alternatively, download <code>dsh-security-assurance-0.1.0-rc.17.tgz</code> from the Release page and pass its absolute local path to the same command.
+Alternatively, download <code>dsh-security-assurance-0.1.0-rc.18.tgz</code> from the Release page and pass its absolute local path to the same command.
 
-When both plugins are installed, install Engineering Control Plane first because it supplies the shared invariant registry. The launcher working directory is registered as <code>current-workspace</code>.
+Both standalone installation and joint installation with Engineering Control Plane (in either order) are supported. The launcher working directory is registered as <code>current-workspace</code>.
 
 ## Invocation
 
@@ -509,7 +509,7 @@ reuses those tarballs for Linux, macOS, and Windows proof runs. Its final job
 installs the public collector from the candidate and uploads a deterministic
 `release-evidence-index`; it does not qualify, tag, release, or publish.
 
-The current development tree contains 89 test files and 480 tests; the release gate runs those tests together with linting, typecheck, build, packaging, and Harness profile smoke. Public CI rebuilds a fresh Profile from both tarballs and probes Web on Ubuntu, macOS, and Windows; the daily compatibility matrix additionally runs the dual-plugin joint E2E and the packed-installation probe across every declared Harness version.
+The current development tree contains 128 test files and 774 tests; the release gate runs those tests together with linting, typecheck, build, packaging, and Harness profile smoke. Public CI rebuilds a fresh Profile from both tarballs and probes Web on Ubuntu, macOS, and Windows; the daily compatibility matrix additionally runs the dual-plugin joint E2E and the packed-installation probe across every declared Harness version.
 
 </details>
 

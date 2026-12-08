@@ -24,6 +24,7 @@ const RECENT_TAG_COUNT = 3
 const PRIMARY_OSES = ['ubuntu-latest', 'macos-latest', 'windows-latest']
 const SECONDARY_OSES = ['ubuntu-latest']
 const NODE_MAJORS = ['22', '24']
+const NODE_24_MIN_HARNESS_VERSION = '0.2.2-alpha.2'
 
 function fail(message) {
   stderr.write(`harness-compat-matrix: ${message}\n`)
@@ -151,9 +152,14 @@ function readDeclaredCompatibility(contractsText) {
   return { targetVersion, supportedVersions }
 }
 
+function nodeMajorsForHarness(version) {
+  return compareVersions(version, NODE_24_MIN_HARNESS_VERSION) >= 0 ? ['24'] : NODE_MAJORS
+}
+
 function buildLanes(tag, track) {
   const oses = track === 'target' || track === 'manual' ? PRIMARY_OSES : SECONDARY_OSES
-  return oses.flatMap(os => NODE_MAJORS.map(node => ({
+  const nodes = nodeMajorsForHarness(tag.version)
+  return oses.flatMap(os => nodes.map(node => ({
     harness: tag.version,
     ref: tag.ref,
     commit: tag.commit,

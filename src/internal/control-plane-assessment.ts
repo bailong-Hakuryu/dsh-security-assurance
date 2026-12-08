@@ -17,7 +17,7 @@ export const controlPlaneAssessmentIdentitySchema: z.ZodType<ControlPlaneAssessm
 })
 
 /** Package-private lookup used only by the optional Control Plane Adapter. */
-export const LOOKUP_CONTROL_PLANE_ASSESSMENT = Symbol.for(
+export const LOOKUP_CONTROL_PLANE_ASSESSMENT = Symbol(
   'dsh-security-assurance/internal/lookup-control-plane-assessment/v1',
 )
 

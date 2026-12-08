@@ -361,10 +361,14 @@ function verifySealedArtifactSemantics(artifacts: SealedArtifactsV1): void {
 }
 
 async function verifyRegularFile(path: string, expected: string): Promise<void> {
+  const preStatus = await lstat(path)
+  if (preStatus.isSymbolicLink() || !preStatus.isFile() || preStatus.size > MAX_SEALED_ARTIFACT_BYTES) {
+    throw new Error('sealed artifact is not a bounded regular file')
+  }
   const handle = await open(path, 'r')
   try {
     const status = await handle.stat()
-    if (!status.isFile() || status.isSymbolicLink() || status.size > MAX_SEALED_ARTIFACT_BYTES) {
+    if (!status.isFile() || status.size > MAX_SEALED_ARTIFACT_BYTES) {
       throw new Error('sealed artifact is not a bounded regular file')
     }
     const chunks: Buffer[] = []
@@ -425,7 +429,8 @@ export async function publishSealedArtifacts(
     try {
       await rename(staging, destination)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'EEXIST' && code !== 'ENOTEMPTY' && code !== 'EPERM') throw error
       await verifyPublishedSealedArtifacts(securityRoot, assessmentId, artifacts)
       await rm(staging, { recursive: true, force: true })
     }

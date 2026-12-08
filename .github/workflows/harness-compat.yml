@@ -22,9 +22,11 @@ on:
       - main
     paths:
       - '.github/workflows/harness-compat.yml'
-      - 'dsh.bundle/**'
+      - 'cordis.patch.yml'
+      - 'tsdown.config.ts'
       - 'package.json'
       - 'pnpm-lock.yaml'
+      - 'scripts/finalize-dts.mjs'
       - 'scripts/generate-typert.mjs'
       - 'scripts/support/typert-codec-compat.mjs'
       - 'scripts/latest-harness-profile-smoke.mjs'
@@ -35,9 +37,11 @@ on:
   pull_request:
     paths:
       - '.github/workflows/harness-compat.yml'
-      - 'dsh.bundle/**'
+      - 'cordis.patch.yml'
+      - 'tsdown.config.ts'
       - 'package.json'
       - 'pnpm-lock.yaml'
+      - 'scripts/finalize-dts.mjs'
       - 'scripts/generate-typert.mjs'
       - 'scripts/support/typert-codec-compat.mjs'
       - 'scripts/latest-harness-profile-smoke.mjs'
@@ -61,15 +65,15 @@ jobs:
       matrix: ${{ steps.compute.outputs.matrix }}
     steps:
       - name: Check out Security Assurance
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           path: plugin
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22
+          node-version: 24
 
       # The matrix JSON is the auditable data boundary between dynamic
       # discovery and the test lanes: it is printed into the step summary,
@@ -100,7 +104,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload matrix artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: harness-compat-matrix
           path: harness-compat-matrix.json
@@ -116,7 +120,7 @@ jobs:
       matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
     steps:
       - name: Check out Security Assurance
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           path: plugin
           persist-credentials: false
@@ -125,7 +129,7 @@ jobs:
       # artifact. Checking out the immutable SHA closes the tag-movement race
       # between discovery and execution while retaining the tag as evidence.
       - name: Check out Harness ${{ matrix.ref }}
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: deepseek-ai/deepseek-harness
           ref: ${{ matrix.commit }}
@@ -135,7 +139,7 @@ jobs:
       # Control Plane stays on main so each lane validates the exact jointly
       # developed release candidate before a new package tag exists.
       - name: Check out qualified Control Plane
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: bailong-Hakuryu/dsh-engineering-control-plane
           ref: main
@@ -143,12 +147,12 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@73e469902396342080a22de3beae0271bf1b415b # v6.1.1
         with:
           version: 11.7.0
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ matrix.node }}
           cache: pnpm

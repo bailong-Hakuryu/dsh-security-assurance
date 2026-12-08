@@ -91,7 +91,7 @@ export class AnalyzerRegistry {
     this.registrations.set(registrationKey, registration)
     let disposed = false
     return () => {
-      if (disposed) return
+      if (disposed || this.registrationClosed) return
       disposed = true
       if (this.registrations.get(registrationKey) === registration) {
         this.registrations.delete(registrationKey)
@@ -136,7 +136,7 @@ export class AnalyzerRegistry {
     this.qualificationIds.set(qualification.qualificationId, qualification)
     let disposed = false
     return () => {
-      if (disposed) return
+      if (disposed || this.registrationClosed) return
       disposed = true
       if (this.qualifications.get(identityKey) === qualification) {
         this.qualifications.delete(identityKey)
@@ -195,11 +195,20 @@ export class AnalyzerRegistry {
           | 'QUALIFICATION_NOT_YET_VALID'
           | 'QUALIFICATION_EXPIRED'
           | null = null
+        const evaluatedAtMs = Date.parse(evaluatedAt)
+        const issuedAtMs = qualification === null ? Number.NaN : Date.parse(qualification.issuedAt)
+        const expiresAtMs = qualification === null ? Number.NaN : Date.parse(qualification.expiresAt)
         if (qualification === null) {
           reason = 'QUALIFICATION_MISSING'
-        } else if (Date.parse(evaluatedAt) < Date.parse(qualification.issuedAt)) {
+        } else if (
+          !Number.isFinite(evaluatedAtMs)
+          || !Number.isFinite(issuedAtMs)
+          || !Number.isFinite(expiresAtMs)
+        ) {
+          reason = 'QUALIFICATION_SCOPE_MISMATCH'
+        } else if (evaluatedAtMs < issuedAtMs) {
           reason = 'QUALIFICATION_NOT_YET_VALID'
-        } else if (Date.parse(evaluatedAt) >= Date.parse(qualification.expiresAt)) {
+        } else if (evaluatedAtMs >= expiresAtMs) {
           reason = 'QUALIFICATION_EXPIRED'
         } else if (
           qualification.executionClass !== descriptor.executionClass

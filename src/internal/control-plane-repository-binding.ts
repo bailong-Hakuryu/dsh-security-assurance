@@ -6,7 +6,7 @@ export interface ControlPlaneRepositoryBindingMatcher {
   readonly matchesCanonicalRepository: (candidateCanonicalRoot: string) => boolean
 }
 
-export const VERIFY_CONTROL_PLANE_REPOSITORY_BINDING = Symbol.for(
+export const VERIFY_CONTROL_PLANE_REPOSITORY_BINDING = Symbol(
   'dsh-security-assurance/internal/verify-control-plane-repository-binding/v1',
 )
 

@@ -7,10 +7,10 @@ release candidates are not supported after a replacement candidate is issued.
 
 ## Reporting a vulnerability
 
-Do not disclose suspected vulnerabilities in a public issue. Before the public
-GitHub repository is created, report them privately to the distribution
-maintainer. After publication, use the repository's private security-advisory
-reporting channel.
+Do not disclose suspected vulnerabilities in a public issue. Report them
+privately through the repository's GitHub private security-advisory reporting
+channel (or directly to the distribution maintainer if advisory access is
+unavailable).
 
 Include the affected version, platform, Harness version, reproduction steps,
 and the least sensitive evidence needed to validate the issue. Remove tokens,

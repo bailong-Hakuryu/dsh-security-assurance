@@ -1,17 +1,15 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type EngineeringControlPlane from 'dsh-engineering-control-plane'
-import {
-  parseExternalAssessmentFailureV1,
-  sealAssuranceSubmissionV1,
-  type AssuranceExecutionContext,
-  type AssuranceProviderDescriptorV1,
-  type AssuranceProviderCancellationOutcomeV1,
-  type AssuranceProviderOutcomeV1,
-  type AssuranceProviderV1,
-  type AssuranceRequestV1,
-  type AssuranceSubmissionArtifactDraftV1,
-  type ExternalAssessmentFailureV1,
-  type ProviderInvocationOptions,
+import type {
+  AssuranceExecutionContext,
+  AssuranceProviderCancellationOutcomeV1,
+  AssuranceProviderDescriptorV1,
+  AssuranceProviderOutcomeV1,
+  AssuranceProviderV1,
+  AssuranceRequestV1,
+  AssuranceSubmissionArtifactDraftV1,
+  ExternalAssessmentFailureV1,
+  ProviderInvocationOptions,
 } from 'dsh-engineering-control-plane/assurance-provider'
 import {
   repositoryIdSchema,
@@ -35,16 +33,31 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+type AssuranceProviderContractModule = typeof import('dsh-engineering-control-plane/assurance-provider')
+let cachedAssuranceProviderModule: Promise<AssuranceProviderContractModule> | undefined
+
+function loadAssuranceProviderModule(): Promise<AssuranceProviderContractModule> {
+  if (cachedAssuranceProviderModule === undefined) {
+    cachedAssuranceProviderModule = import('dsh-engineering-control-plane/assurance-provider')
+      .catch((error: unknown) => {
+        cachedAssuranceProviderModule = undefined
+        throw error
+      })
+  }
+  return cachedAssuranceProviderModule
+}
+
 export const SECURITY_ASSURANCE_CONTROL_PLANE_DESCRIPTOR = Object.freeze({
   schemaVersion: 1,
   providerId: 'dsh/security-assurance',
   providerVersion: SECURITY_ASSURANCE_PRODUCT_VERSION,
 }) satisfies AssuranceProviderDescriptorV1
 
-function externalFailure(
+async function externalFailure(
   reason: ExternalAssessmentFailureV1['reason'],
   code: string,
-): AssuranceProviderOutcomeV1 {
+): Promise<AssuranceProviderOutcomeV1> {
+  const { parseExternalAssessmentFailureV1 } = await loadAssuranceProviderModule()
   return {
     kind: 'external_failure',
     failure: parseExternalAssessmentFailureV1({ schemaVersion: 1, reason, code }),
@@ -77,8 +90,12 @@ async function configuredRepositoryId(
   } catch {
     return undefined
   }
-  const binding = await provider?.resolve(bindingId)
-  return binding?.state === 'ENABLED' ? binding.repositoryId : undefined
+  try {
+    const binding = await provider?.resolve(bindingId)
+    return binding?.state === 'ENABLED' ? binding.repositoryId : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function canonicalSubmissionEvidence(
@@ -97,11 +114,12 @@ function canonicalSubmissionEvidence(
   }
 }
 
-function sealControlPlaneSubmission(
+async function sealControlPlaneSubmission(
   descriptor: AssuranceProviderDescriptorV1,
   context: AssuranceExecutionContext,
   outcome: ControlPlaneSealedAssessmentOutcome,
 ) {
+  const { sealAssuranceSubmissionV1 } = await loadAssuranceProviderModule()
   const evidence = [canonicalSubmissionEvidence(outcome.securitySubmission)]
   const draft = {
     schemaVersion: 1 as const,
@@ -179,17 +197,17 @@ function sealControlPlaneSubmission(
   })
 }
 
-function assessmentOutcome(
+async function assessmentOutcome(
   descriptor: AssuranceProviderDescriptorV1,
   context: AssuranceExecutionContext,
   outcome: ControlPlaneAssessmentOperationOutcome,
-): AssuranceProviderOutcomeV1 {
+): Promise<AssuranceProviderOutcomeV1> {
   if (outcome.kind === 'EXTERNAL_FAILURE') {
     return externalFailure(outcome.reason, outcome.code)
   }
   return {
     kind: 'sealed_submission',
-    submission: sealControlPlaneSubmission(descriptor, context, outcome),
+    submission: await sealControlPlaneSubmission(descriptor, context, outcome),
   }
 }
 
@@ -266,26 +284,28 @@ class SecurityAssuranceProvider implements AssuranceProviderV1 {
 /** Optional Cordis contributor. Both root Services remain independently installable. */
 const SecurityAssuranceControlPlaneProvider = {
   name: 'dsh-security-assurance-control-plane-provider',
-  inject: ['engineeringControlPlane', 'securityAssurance'],
-  apply(ctx: Context) {
-    const invocation = resolveTrustedInvocation(ctx.securityAssurance, createTrustedCallerChannel({
-      kind: 'control-plane',
-      principalId: 'engineering-control-plane-assurance-provider',
-      permissions: [
-        'repository:read',
-        'assessment:start',
-        'assessment:read',
-        'assessment:resume',
-        'assessment:cancel',
-        'assurance-submission:read',
-      ],
-    }))
-    return ctx.engineeringControlPlane.registerAssuranceProvider(
-      SECURITY_ASSURANCE_CONTROL_PLANE_DESCRIPTOR,
-      (descriptor: AssuranceProviderDescriptorV1) => (
-        new SecurityAssuranceProvider(descriptor, ctx, ctx.securityAssurance, invocation)
-      ),
-    )
+  inject: ['securityAssurance'],
+  apply(ctx: Context): void {
+    ctx.inject(['engineeringControlPlane'], (dualCtx: Context) => {
+      const invocation = resolveTrustedInvocation(dualCtx.securityAssurance, createTrustedCallerChannel({
+        kind: 'control-plane',
+        principalId: 'engineering-control-plane-assurance-provider',
+        permissions: [
+          'repository:read',
+          'assessment:start',
+          'assessment:read',
+          'assessment:resume',
+          'assessment:cancel',
+          'assurance-submission:read',
+        ],
+      }))
+      return dualCtx.engineeringControlPlane.registerAssuranceProvider(
+        SECURITY_ASSURANCE_CONTROL_PLANE_DESCRIPTOR,
+        (descriptor: AssuranceProviderDescriptorV1) => (
+          new SecurityAssuranceProvider(descriptor, dualCtx, dualCtx.securityAssurance, invocation)
+        ),
+      )
+    })
   },
 }
 

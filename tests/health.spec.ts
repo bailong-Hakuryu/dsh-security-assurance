@@ -48,7 +48,7 @@ describe('SecurityAssuranceService health tracer', () => {
       },
       compatibility: {
         targetHarnessVersion: '0.1.2-alpha.1',
-        requiredNodeRange: '^22.19.0 || >=24.0.0',
+        requiredNodeRange: '^22.19.0 || >=24.9.0',
       },
       state: 'READY',
     })

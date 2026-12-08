@@ -1035,7 +1035,7 @@ export function createRoleCandidateValidationOutcomeV1(
     const distinctLineageCount = (purpose: RoleCandidateValidationProofPurpose) => new Set(
       qualifyingProofs
         .filter(proof => proof.purpose === purpose)
-        .map(proof => proof.independenceDecision.validationLineageDigest.value),
+        .map(proof => canonicalJson(proof.independenceDecision.validationLineageDigest)),
     ).size
     const minimumLineages = contract.independencePolicy.minimumDistinctValidationLineages
     const claimLineages = distinctLineageCount('CLAIM_VALIDATION')
@@ -1066,7 +1066,7 @@ export function createRoleCandidateValidationOutcomeV1(
   }
   const lineages = [...new Map(
     qualifyingProofs.map(proof => [
-      proof.independenceDecision.validationLineageDigest.value,
+      canonicalJson(proof.independenceDecision.validationLineageDigest),
       proof.independenceDecision.validationLineageDigest,
     ]),
   ).values()].sort((left, right) => left.value.localeCompare(right.value))

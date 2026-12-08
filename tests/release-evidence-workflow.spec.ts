@@ -37,10 +37,11 @@ describe('exact-artifact release evidence workflow', () => {
     expect(workflow).toContain('--legacy-peer-deps')
   })
 
-  it('uses Node 24 artifact actions with strict transport digest checks', () => {
-    expect(workflow).toContain('actions/upload-artifact@v7')
-    expect(workflow).toContain('actions/download-artifact@v8')
-    expect(workflow).toContain('pnpm/action-setup@v6')
+  it('uses SHA-pinned Node 24 artifact actions with strict transport digest checks', () => {
+    expect(workflow).toMatch(/actions\/upload-artifact@[0-9a-f]{40}\s+#\s*v7/u)
+    expect(workflow).toMatch(/actions\/download-artifact@[0-9a-f]{40}\s+#\s*v8/u)
+    expect(workflow).toMatch(/pnpm\/action-setup@[0-9a-f]{40}\s+#\s*v6/u)
+    expect(workflow).not.toMatch(/uses:\s+[^\s]+@v\d+/u)
     expect(workflow).not.toMatch(/actions\/(?:upload|download)-artifact@v[45]/u)
     expect(workflow).not.toContain('pnpm/action-setup@v4')
   })

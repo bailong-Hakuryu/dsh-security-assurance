@@ -3,9 +3,9 @@
 ## Candidate
 
 - Package: `dsh-security-assurance`
-- Candidate version: `0.1.0-rc.17`
+- Candidate version: `0.1.0-rc.18`
 - Qualified Harness target: `0.1.2-alpha.1`
-- Node.js: `^22.19.0 || >=24.0.0`
+- Node.js: `^22.19.0 || >=24.9.0`
 - License: MIT
 
 This file records the boundary between the locally delivered acceptance
@@ -97,7 +97,7 @@ yet admitted, the run fails closed instead of testing an older one. It must
 never turn generic Web availability into passed Workbench evidence.
 
 Run the same retained candidate on `0.1.5-rc.3`, `0.1.7-rc.2`, `0.2.0-rc.1`,
-and `0.2.0-rc.2` before publication (ADR 0329). Set `DSH_BROWSER_HARNESS_VERSION` for each
+`0.2.0-rc.2`, and `0.2.2-rc.5` before publication (ADR 0329). Set `DSH_BROWSER_HARNESS_VERSION` for each
 run and use different proof output files and collector indexes: a single
 index cannot contain two `WORKBENCH` records. Do not repack between runs.
 Source rebuilds on the compatibility matrix do not establish compatibility
@@ -210,7 +210,7 @@ and the exact qualification output directory:
   "schemaVersion": 1,
   "qualificationOutputPath": "./release-qualification",
   "qualifiedCandidateArtifact": {
-    "path": "./dsh-security-assurance-0.1.0-rc.17.tgz",
+    "path": "./dsh-security-assurance-0.1.0-rc.18.tgz",
     "mediaType": "application/gzip"
   },
   "proposedStableArtifact": {

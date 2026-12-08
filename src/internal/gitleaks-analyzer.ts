@@ -246,8 +246,57 @@ type GitleaksDiagnostic =
   | 'GITLEAKS_REPORT_INVALID_SHAPE'
   | 'GITLEAKS_CANDIDATE_LIMIT'
 
-const MAX_REPORT_SLICES = 127
-const MAX_CANDIDATES = 768
+// Sealed v1 bundles admit at most 128 records: 7 core + 3 analyzer + report
+// slices + (4 validation records per Candidate). Keep total slots <= 118.
+const MAX_BUNDLE_SLOTS = 118
+const MAX_REPORT_SLICES = 118
+const MAX_CANDIDATES = 29
+
+function hasDuplicateJsonKey(text: string): boolean {
+  type Frame = { readonly kind: 'OBJECT' | 'ARRAY'; readonly keys: Set<string> }
+  const stack: Frame[] = []
+  for (let index = 0; index < text.length;) {
+    const character = text[index]
+    if (character === '{' || character === '[') {
+      stack.push({ kind: character === '{' ? 'OBJECT' : 'ARRAY', keys: new Set() })
+      index += 1
+      continue
+    }
+    if (character === '}' || character === ']') {
+      stack.pop()
+      index += 1
+      continue
+    }
+    if (character !== '"') {
+      index += 1
+      continue
+    }
+    const start = index
+    index += 1
+    let escaped = false
+    while (index < text.length) {
+      const current = text[index++]!
+      if (escaped) escaped = false
+      else if (current === '\\') escaped = true
+      else if (current === '"') break
+    }
+    const token = text.slice(start, index)
+    let cursor = index
+    while (/\s/u.test(text[cursor] ?? '')) cursor += 1
+    const frame = stack.at(-1)
+    if (text[cursor] !== ':' || frame?.kind !== 'OBJECT') continue
+    try {
+      const key: unknown = JSON.parse(token)
+      if (typeof key === 'string') {
+        if (frame.keys.has(key)) return true
+        frame.keys.add(key)
+      }
+    } catch {
+      continue
+    }
+  }
+  return false
+}
 
 /** Pure Gitleaks normalization with no filesystem, process, network, model, clock or Store authority. */
 export function analyzeGitleaksReport(input: {
@@ -262,7 +311,8 @@ export function analyzeGitleaksReport(input: {
   const reportSlices = [...input.slices].sort((left, right) => left.path.localeCompare(right.path))
   if (reportSlices.length === 0) diagnostics.add('GITLEAKS_REPORT_MISSING')
   const boundedSlices = reportSlices.slice(0, MAX_REPORT_SLICES)
-  if (reportSlices.length > boundedSlices.length) diagnostics.add('GITLEAKS_REPORT_LIMIT')
+  let incomplete = reportSlices.length > boundedSlices.length
+  if (incomplete) diagnostics.add('GITLEAKS_REPORT_LIMIT')
   const candidates: AnalyzerContributionV1['candidateFindings'][number][] = []
   const evidence: {
     readonly artifactId: string
@@ -271,11 +321,21 @@ export function analyzeGitleaksReport(input: {
     readonly value: GitleaksReportEvidenceV1
   }[] = []
   let bytesRead = 0
-  let incomplete = false
+  let usedBundleSlots = 0
 
   for (const [sliceIndex, slice] of boundedSlices.entries()) {
+    if (usedBundleSlots + 1 > MAX_BUNDLE_SLOTS) {
+      diagnostics.add('GITLEAKS_REPORT_LIMIT')
+      incomplete = true
+      break
+    }
     bytesRead += Buffer.byteLength(slice.text, 'utf8')
     const artifactId = sliceIndex === 0 ? 'gitleaks-report' : `gitleaks-report-${sliceIndex + 1}`
+    if (hasDuplicateJsonKey(slice.text)) {
+      diagnostics.add('GITLEAKS_REPORT_INVALID_JSON')
+      incomplete = true
+      continue
+    }
     let parsed: unknown
     try {
       parsed = JSON.parse(slice.text)
@@ -290,13 +350,15 @@ export function analyzeGitleaksReport(input: {
       incomplete = true
       continue
     }
+    usedBundleSlots += 1
     const entries: GitleaksFindingEvidenceEntryV1[] = []
     for (const [reportIndex, raw] of report.data.entries()) {
-      if (candidates.length >= MAX_CANDIDATES) {
+      if (candidates.length >= MAX_CANDIDATES || usedBundleSlots + 4 > MAX_BUNDLE_SLOTS) {
         diagnostics.add('GITLEAKS_CANDIDATE_LIMIT')
         incomplete = true
         break
       }
+      usedBundleSlots += 4
       const projected = {
         ruleId: raw.RuleID,
         affectedPath: raw.File,

@@ -418,12 +418,43 @@ describe('SecurityAssuranceService deterministic Assessment path', () => {
       expect(JSON.stringify(downloaded)).not.toContain(repository)
       expect(JSON.stringify(downloaded)).not.toMatch(/capability(Id|Token)|privatePath/iu)
 
+      // One-use Export download must not be re-issued for the same consumed export.
+      expect(await ctx.securityAssurance.getExport(invocation, downloadRequest)).toMatchObject({
+        ok: false,
+        error: { code: 'CONFLICT' },
+      })
+
+      const freshExportDownloadRequest = async (idempotencyKey: string) => {
+        const req = await ctx.securityAssurance.requestExport(invocation, {
+          ...exportRequest,
+          idempotencyKey,
+        })
+        if (!req.ok) throw new Error(`requestExport ${idempotencyKey} failed`)
+        const status = await waitForExportStatus(
+          ctx.securityAssurance,
+          invocation,
+          req.value.exportId,
+          view => view.status === 'DELIVERED',
+        )
+        if (status.artifact === null) {
+          throw new Error(`fresh export ${idempotencyKey} did not deliver`)
+        }
+        return {
+          schemaVersion: 1 as const,
+          kind: 'DOWNLOAD' as const,
+          exportId: req.value.exportId,
+          artifactId: status.artifact.artifactId,
+          expectedDigest: status.artifact.digest,
+        }
+      }
+
       const deliveryModule = new ExportDeliveryModule(join(dshHome, 'security-assurance'))
       const deliveryAuthority = {
         principalId: 'reference-host-operator',
         authorityKind: 'host-operator' as const,
       }
-      const ownerBoundCapability = await deliveryModule.authorizeDownload(deliveryAuthority, downloadRequest)
+      const ownerBoundRequest = await freshExportDownloadRequest('deterministic-export-cap-owner-1')
+      const ownerBoundCapability = await deliveryModule.authorizeDownload(deliveryAuthority, ownerBoundRequest)
       expect(JSON.stringify(ownerBoundCapability)).toBe('{}')
       await expect(deliveryModule.consumeDownload({
         ...deliveryAuthority,
@@ -431,18 +462,20 @@ describe('SecurityAssuranceService deterministic Assessment path', () => {
       }, ownerBoundCapability)).rejects.toMatchObject({ code: 'NOT_FOUND' })
       await deliveryModule.consumeDownload(deliveryAuthority, ownerBoundCapability)
 
-      const oneUseCapability = await deliveryModule.authorizeDownload(deliveryAuthority, downloadRequest)
+      const oneUseRequest = await freshExportDownloadRequest('deterministic-export-cap-oneuse-1')
+      const oneUseCapability = await deliveryModule.authorizeDownload(deliveryAuthority, oneUseRequest)
       await deliveryModule.consumeDownload(deliveryAuthority, oneUseCapability)
       await expect(deliveryModule.consumeDownload(deliveryAuthority, oneUseCapability)).rejects.toMatchObject({
         code: 'CAPABILITY_CONSUMED',
       })
 
+      const expiringRequest = await freshExportDownloadRequest('deterministic-export-cap-expiry-1')
       let downloadClock = new Date().toISOString()
       const expiringModule = new ExportDeliveryModule(
         join(dshHome, 'security-assurance'),
         () => downloadClock,
       )
-      const expiringCapability = await expiringModule.authorizeDownload(deliveryAuthority, downloadRequest)
+      const expiringCapability = await expiringModule.authorizeDownload(deliveryAuthority, expiringRequest)
       downloadClock = new Date(Date.parse(downloadClock) + 61_000).toISOString()
       await expect(expiringModule.consumeDownload(deliveryAuthority, expiringCapability)).rejects.toMatchObject({
         code: 'CAPABILITY_EXPIRED',
