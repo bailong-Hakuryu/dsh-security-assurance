@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Context, Service, type Fiber } from '@deepseek-ai/cordis'
-import { InvariantRegistry } from '@deepseek-ai/dsh-invariants'
 import * as invariantEntry from '../src/invariant.ts'
 import {
   HARNESS_VERIFICATION_AUTHORITY,
@@ -194,10 +193,6 @@ describe('Invariant Entry', () => {
     readonly omitTypert?: boolean
     readonly hostRepositoryReady?: Promise<void>
   } = {}): Promise<Fiber> {
-    const registryFiber = ctx.plugin(InvariantRegistry)
-    fibers.push(registryFiber)
-    await registryFiber
-
     const loaderFiber = ctx.plugin(LoaderFixture, {
       entries: options.entries ?? validEntries(),
     })

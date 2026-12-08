@@ -3,12 +3,11 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, Session, SessionId, type SessionHeader } from '@deepseek-ai/dsh-session'
-import SubagentRuntime from '@deepseek-ai/dsh-subagent'
-import type { SubagentProvider } from '@deepseek-ai/dsh-subagent'
+import type { SubagentResult } from '@deepseek-ai/dsh-subagent'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import EngineeringControlPlane from 'dsh-engineering-control-plane'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -62,6 +61,46 @@ async function nodeRepositoryFixture(packageJson: unknown, extraPackages = 0): P
   await run('git', ['add', '.'], { cwd: root })
   await run('git', ['commit', '-m', 'safe node fixture'], { cwd: root })
   return root
+}
+
+interface ScriptedSubagentProvider {
+  readonly name: string
+  start(request: { readonly label?: string }): Promise<{
+    readonly id: string
+    readonly localAgent?: undefined
+    readonly result: Promise<SubagentResult>
+    dispose(): Promise<void>
+  }>
+}
+
+/**
+ * Version-agnostic `ctx.subagents` fixture compatible with both Harness 0.1.x/0.2.0
+ * and Harness 0.2.1+/0.2.2+ (where real SubagentRuntime requires workingDirectory,
+ * sessionProjections, and a live agents registry).
+ */
+class ScriptedSubagentRuntime extends Service {
+  private readonly providers = new Map<string, ScriptedSubagentProvider>()
+
+  constructor(ctx: Context) {
+    super(ctx, 'subagents')
+  }
+
+  registerProvider(provider: ScriptedSubagentProvider): () => void {
+    this.providers.set(provider.name, provider)
+    return () => {
+      if (this.providers.get(provider.name) === provider) {
+        this.providers.delete(provider.name)
+      }
+    }
+  }
+
+  async start(providerName: string, request: { readonly label?: string }) {
+    const provider = this.providers.get(providerName)
+    if (provider === undefined) {
+      throw new Error(`Scripted subagent provider '${providerName}' is not registered`)
+    }
+    return provider.start(request)
+  }
 }
 
 function registerScriptedEngineeringProvider(
@@ -121,16 +160,8 @@ function registerScriptedEngineeringProvider(
   } as const
   let sequence = 0
   let developerChangeApplied = false
-  const provider: SubagentProvider = {
+  const provider: ScriptedSubagentProvider = {
     name: 'spawn',
-    capabilities: {
-      agentOptions: true,
-      outputSchema: true,
-      depthLimit: true,
-      toolFilter: true,
-      persona: true,
-    },
-    inheritsParentContext: false,
     async start(request) {
       const [role, assignment] = request.label?.split(' · ') ?? []
       if (role !== 'planner' && role !== 'developer' && role !== 'tester' && role !== 'reviewer') {
@@ -158,14 +189,14 @@ function registerScriptedEngineeringProvider(
         developerChangeApplied = true
       }
       return {
-        id: `security-control-plane-scripted-${++sequence}` as never,
+        id: `security-control-plane-scripted-${++sequence}`,
         localAgent: undefined,
         result: Promise.resolve({ output: [], structured, stopReason: 'completed' }),
         dispose: () => Promise.resolve(),
       }
     },
   }
-  return ctx.subagents.registerProvider(provider)
+  return (ctx.get('subagents') as unknown as ScriptedSubagentRuntime).registerProvider(provider)
 }
 
 type ControlPlaneSnapshot = Awaited<ReturnType<EngineeringControlPlane['status']>>
@@ -410,7 +441,7 @@ describe('Security Assurance Control Plane Provider', () => {
     const factory = await createReferenceAssuranceProviderFactoryV1(scenario)
     const ctx = new Context()
     const subprocessFiber = await ctx.plugin(LocalSubprocessRuntime)
-    const subagentFiber = await ctx.plugin(SubagentRuntime)
+    const subagentFiber = await ctx.plugin(ScriptedSubagentRuntime)
     const disposeScriptedProvider = registerScriptedEngineeringProvider(ctx)
     const notApplicable = { mode: 'not_applicable' as const, reason: 'Not required by this fixture.' }
     const controlPlaneFiber = await ctx.plugin(EngineeringControlPlane, {
@@ -567,7 +598,7 @@ describe('Security Assurance Control Plane Provider', () => {
     temporaryRoots.push(dshHome)
     const ctx = new Context()
     const subprocessFiber = await ctx.plugin(LocalSubprocessRuntime)
-    const subagentFiber = await ctx.plugin(SubagentRuntime)
+    const subagentFiber = await ctx.plugin(ScriptedSubagentRuntime)
     const disposeScriptedProvider = registerScriptedEngineeringProvider(ctx, async () => {
       await writeFile(join(repository, 'index.js'), 'export const answer = 43\n', 'utf8')
     })
@@ -792,7 +823,7 @@ describe('Security Assurance Control Plane Provider', () => {
     temporaryRoots.push(dshHome)
     const ctx = new Context()
     const subprocessFiber = await ctx.plugin(LocalSubprocessRuntime)
-    const subagentFiber = await ctx.plugin(SubagentRuntime)
+    const subagentFiber = await ctx.plugin(ScriptedSubagentRuntime)
     let developerStarts = 0
     const disposeScriptedProvider = registerScriptedEngineeringProvider(ctx, async () => {
       await writeFile(join(repository, 'index.js'), 'export const answer = 43\n', 'utf8')
@@ -1030,7 +1061,7 @@ describe('Security Assurance Control Plane Provider', () => {
     }
     const ctx = new Context()
     const subprocessFiber = await ctx.plugin(LocalSubprocessRuntime)
-    const subagentFiber = await ctx.plugin(SubagentRuntime)
+    const subagentFiber = await ctx.plugin(ScriptedSubagentRuntime)
     const disposeScriptedProvider = registerScriptedEngineeringProvider(ctx)
     const securityFiber = await ctx.plugin(SecurityAssuranceService, { dshHome })
     await ctx.securityAssurance.whenReady()
@@ -1115,7 +1146,7 @@ describe('Security Assurance Control Plane Provider', () => {
     }
     const ctx = new Context()
     const subprocessFiber = await ctx.plugin(LocalSubprocessRuntime)
-    const subagentFiber = await ctx.plugin(SubagentRuntime)
+    const subagentFiber = await ctx.plugin(ScriptedSubagentRuntime)
     const disposeScriptedProvider = registerScriptedEngineeringProvider(ctx)
     const securityFiber = await ctx.plugin(SecurityAssuranceService, { dshHome })
     await ctx.securityAssurance.whenReady()
@@ -1281,7 +1312,7 @@ describe('Security Assurance Control Plane Provider', () => {
 
     const firstContext = new Context()
     const firstSubprocessFiber = await firstContext.plugin(LocalSubprocessRuntime)
-    const firstSubagentFiber = await firstContext.plugin(SubagentRuntime)
+    const firstSubagentFiber = await firstContext.plugin(ScriptedSubagentRuntime)
     const disposeFirstScriptedProvider = registerScriptedEngineeringProvider(firstContext)
     const firstSecurityFiber = await firstContext.plugin(SecurityAssuranceService, { dshHome })
     await firstContext.securityAssurance.whenReady()
@@ -1350,7 +1381,7 @@ describe('Security Assurance Control Plane Provider', () => {
 
     const restartedContext = new Context()
     const restartedSubprocessFiber = await restartedContext.plugin(LocalSubprocessRuntime)
-    const restartedSubagentFiber = await restartedContext.plugin(SubagentRuntime)
+    const restartedSubagentFiber = await restartedContext.plugin(ScriptedSubagentRuntime)
     const disposeRestartedScriptedProvider = registerScriptedEngineeringProvider(restartedContext)
     const restartedSecurityFiber = await restartedContext.plugin(SecurityAssuranceService, { dshHome })
     await restartedContext.securityAssurance.whenReady()
@@ -1422,7 +1453,7 @@ describe('Security Assurance Control Plane Provider', () => {
     }
     const ctx = new Context()
     const subprocessFiber = await ctx.plugin(LocalSubprocessRuntime)
-    const subagentFiber = await ctx.plugin(SubagentRuntime)
+    const subagentFiber = await ctx.plugin(ScriptedSubagentRuntime)
     const disposeScriptedProvider = registerScriptedEngineeringProvider(ctx)
     const securityFiber = await ctx.plugin(SecurityAssuranceService, { dshHome })
     await ctx.securityAssurance.whenReady()
@@ -1574,7 +1605,7 @@ describe('Security Assurance Control Plane Provider', () => {
 
     const firstContext = new Context()
     const firstSubprocessFiber = await firstContext.plugin(LocalSubprocessRuntime)
-    const firstSubagentFiber = await firstContext.plugin(SubagentRuntime)
+    const firstSubagentFiber = await firstContext.plugin(ScriptedSubagentRuntime)
     const disposeFirstScriptedProvider = registerScriptedEngineeringProvider(firstContext)
     const firstSecurityFiber = await firstContext.plugin(SecurityAssuranceService, { dshHome })
     await firstContext.securityAssurance.whenReady()
@@ -1688,7 +1719,7 @@ describe('Security Assurance Control Plane Provider', () => {
 
     const restartedContext = new Context()
     const restartedSubprocessFiber = await restartedContext.plugin(LocalSubprocessRuntime)
-    const restartedSubagentFiber = await restartedContext.plugin(SubagentRuntime)
+    const restartedSubagentFiber = await restartedContext.plugin(ScriptedSubagentRuntime)
     const disposeRestartedScriptedProvider = registerScriptedEngineeringProvider(restartedContext)
     const restartedSecurityFiber = await restartedContext.plugin(SecurityAssuranceService, { dshHome })
     await restartedContext.securityAssurance.whenReady()

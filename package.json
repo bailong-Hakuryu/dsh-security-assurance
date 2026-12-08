@@ -199,7 +199,6 @@
     "@deepseek-ai/dsh-commands": "link:../deepseek-harness-latest/packages/interaction/commands",
     "@deepseek-ai/dsh-api-gateway": "link:../deepseek-harness-latest/packages/api/gateway",
     "@deepseek-ai/dsh-home-paths": "link:../deepseek-harness-latest/packages/util/home-paths",
-    "@deepseek-ai/dsh-invariants": "link:../deepseek-harness-latest/packages/runtime-diagnostics/invariants",
     "@deepseek-ai/dsh-llm": "link:../deepseek-harness-latest/packages/llm/llm",
     "@deepseek-ai/dsh-session": "link:../deepseek-harness-latest/packages/core/session",
     "@deepseek-ai/dsh-system-prompt": "link:../deepseek-harness-latest/packages/core/system-prompt",

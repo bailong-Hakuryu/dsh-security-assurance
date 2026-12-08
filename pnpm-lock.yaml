@@ -39,9 +39,6 @@ importers:
       '@deepseek-ai/dsh-home-paths':
         specifier: link:../deepseek-harness-latest/packages/util/home-paths
         version: link:../deepseek-harness-latest/packages/util/home-paths
-      '@deepseek-ai/dsh-invariants':
-        specifier: link:../deepseek-harness-latest/packages/runtime-diagnostics/invariants
-        version: link:../deepseek-harness-latest/packages/runtime-diagnostics/invariants
       '@deepseek-ai/dsh-llm':
         specifier: link:../deepseek-harness-latest/packages/llm/llm
         version: link:../deepseek-harness-latest/packages/llm/llm

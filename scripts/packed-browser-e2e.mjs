@@ -40,11 +40,27 @@ const openLocalContextEndpoint = 'securityAssuranceWorkbenchSession/openLocalCon
 
 /**
  * Harness onboarding a fresh profile presents, per browser language. Harness
- * 0.2.0 renamed the first notice (Internal Testing Notice -> Preview Notice).
+ * 0.2.0 renamed the first notice (Internal Testing Notice -> Preview Notice),
+ * and Harness 0.2.2 inserted an account/API-key chooser ("Get started" / "开始使用")
+ * before the provider setup dialog.
  */
 const ONBOARDING = Object.freeze({
-  en: { notice: /^(Internal Testing Notice|Preview Notice)$/u, continue: 'Continue', provider: 'Add an API key to get started', later: 'Configure later' },
-  zh: { notice: /^(内测声明|预览版说明)$/u, continue: '继续', provider: '添加一个 API Key 开始使用', later: '稍后配置' },
+  en: {
+    notice: /^(Internal Testing Notice|Preview Notice)$/u,
+    continue: 'Continue',
+    account: 'Get started',
+    addApiKey: 'Add API Key',
+    provider: 'Add an API key to get started',
+    later: 'Configure later',
+  },
+  zh: {
+    notice: /^(内测声明|预览版说明)$/u,
+    continue: '继续',
+    account: '开始使用',
+    addApiKey: '添加 API Key',
+    provider: '添加一个 API Key 开始使用',
+    later: '稍后配置',
+  },
 })
 
 let hostProcess
@@ -425,6 +441,13 @@ async function dismissHostOnboarding(page, labels, required = false) {
     return true
   }
   const noticeDismissed = await dismiss(labels.notice, labels.continue)
+  // Harness 0.2.2+ shows an account/API-key chooser before the provider setup step.
+  const accountDialog = page.getByRole('dialog', { name: labels.account })
+  const accountVisible = await accountDialog.waitFor({ state: 'visible', timeout: 3_000 })
+    .then(() => true, () => false)
+  if (accountVisible) {
+    await accountDialog.getByRole('button', { name: labels.addApiKey, exact: true }).click()
+  }
   const providerDismissed = await dismiss(labels.provider, labels.later)
   if (required) {
     assert.equal(noticeDismissed, true, 'fresh Reference Host must present its testing notice')
